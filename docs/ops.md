@@ -12,6 +12,7 @@ uv run ruff format --check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python -m trading_advisor.pipelines.daily_report
 uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
+uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 ```
 
 ## Optional live data
@@ -23,6 +24,12 @@ uv run python -m trading_advisor.pipelines.daily_report --use-stooq-live
 ```
 
 Live downloads are opt-in. The default command remains fixture-driven.
+
+RSS live feeds are also opt-in:
+
+```bash
+uv run python -m trading_advisor.pipelines.daily_report --rss-url https://example.com/feed.xml
+```
 
 ## Secrets
 

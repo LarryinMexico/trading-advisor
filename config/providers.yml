@@ -17,3 +17,7 @@ data_providers:
     base_url: https://stooq.com/q/d/l/
     api_key_required: false
     live_enabled_by_default: false
+  rss:
+    kind: xml_feed
+    api_key_required: false
+    live_enabled_by_default: false

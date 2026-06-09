@@ -39,6 +39,10 @@ Stooq daily CSV is the first keyless market-data adapter. It normalizes daily OH
 into `SourceItem` market evidence. Tests use local CSV fixtures, while live downloads require
 an explicit `--use-stooq-live` flag.
 
+RSS XML is the first keyless text evidence adapter. Tests use local RSS fixtures, while live
+downloads require explicit `--rss-url` arguments. RSS items are ticker-tagged against the
+configured watchlist and dropped when they do not mention a configured symbol or known alias.
+
 ## Retrieval strategy
 
 V0 uses SQLite + FTS5. Embeddings and vector databases are deferred until local retrieval is

@@ -48,3 +48,22 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
     assert '"freshness_score"' in json_text
     assert '"quality_score"' in json_text
     assert '"relevance_score"' in json_text
+
+
+def test_daily_report_pipeline_can_include_rss_text_evidence(tmp_path: Path) -> None:
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        rss_xml_paths=[ROOT / "tests/fixtures/rss/market_news.xml"],
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-09",
+    )
+
+    json_text = result.json_path.read_text()
+    markdown = result.markdown_path.read_text()
+
+    assert "rss-market-news-nvda-crwv-ai-infra" in json_text
+    assert "CoreWeave demand signals" in markdown
+    assert '"symbol": "CRWV"' in json_text
+    assert '"relationship": "direct"' in json_text

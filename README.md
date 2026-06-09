@@ -32,6 +32,7 @@ uv run ruff check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python -m trading_advisor.pipelines.daily_report
 uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
+uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 ```
 
 The sample and daily report commands write outputs to `output/` and use fixture data only.
@@ -60,6 +61,12 @@ V0 starts offline and fixture-driven. The first keyless live-data adapter is Sto
 - `--stooq-csv-dir <dir>` loads local Stooq-style CSV files for deterministic testing.
 - `--use-stooq-live` opts into live Stooq CSV downloads.
 - Live Stooq access is disabled unless the command flag is provided.
+
+RSS is the first keyless text evidence adapter:
+
+- `--rss-xml-path <file>` loads local RSS XML for deterministic testing.
+- `--rss-url <url>` opts into live RSS downloads.
+- RSS items are retained only when they mention configured watchlist tickers or known aliases.
 
 ## Agent-local Guidance
 

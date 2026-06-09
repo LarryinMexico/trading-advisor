@@ -6,6 +6,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from trading_advisor.collectors.fixtures import load_fixture_source_items
+from trading_advisor.collectors.rss import collect_rss_url_items, load_rss_xml_path_items
 from trading_advisor.collectors.stooq import collect_stooq_daily_item, load_stooq_csv_dir_items
 from trading_advisor.db import (
     connect_database,
@@ -29,6 +30,8 @@ def run_daily_report(
     watchlist_path: Path = Path("config/watchlist.yml"),
     fixture_path: Path | None = None,
     stooq_csv_dir: Path | None = None,
+    rss_xml_paths: list[Path] | None = None,
+    rss_urls: list[str] | None = None,
     use_stooq_live: bool = False,
     output_dir: Path = Path("output"),
     db_path: Path = Path("data/app.db"),
@@ -44,6 +47,10 @@ def run_daily_report(
     items = load_fixture_source_items(fixture_path)
     if stooq_csv_dir is not None:
         items.extend(load_stooq_csv_dir_items(watchlist.tickers, stooq_csv_dir))
+    for rss_xml_path in rss_xml_paths or []:
+        items.extend(load_rss_xml_path_items(rss_xml_path, watchlist=watchlist.tickers))
+    for rss_url in rss_urls or []:
+        items.extend(_collect_rss_url_items(rss_url, watchlist.tickers))
     if use_stooq_live:
         items.extend(_collect_stooq_live_items(watchlist.tickers))
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -92,6 +99,8 @@ def main() -> None:
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
     parser.add_argument("--fixture-path", type=Path, default=None)
     parser.add_argument("--stooq-csv-dir", type=Path, default=None)
+    parser.add_argument("--rss-xml-path", type=Path, action="append", default=[])
+    parser.add_argument("--rss-url", action="append", default=[])
     parser.add_argument("--use-stooq-live", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
@@ -101,6 +110,8 @@ def main() -> None:
         watchlist_path=args.watchlist_path,
         fixture_path=args.fixture_path,
         stooq_csv_dir=args.stooq_csv_dir,
+        rss_xml_paths=args.rss_xml_path,
+        rss_urls=args.rss_url,
         use_stooq_live=args.use_stooq_live,
         output_dir=args.output_dir,
         db_path=args.db_path,
@@ -123,6 +134,14 @@ def _collect_stooq_live_items(watchlist: list[str]) -> list[object]:
         except (OSError, TimeoutError, ValueError) as exc:
             print(f"Skipping Stooq live data for {symbol}: {exc}")
     return items
+
+
+def _collect_rss_url_items(url: str, watchlist: list[str]) -> list[object]:
+    try:
+        return collect_rss_url_items(url, watchlist=watchlist)
+    except (OSError, TimeoutError, ValueError) as exc:
+        print(f"Skipping RSS live data for {url}: {exc}")
+        return []
 
 
 if __name__ == "__main__":

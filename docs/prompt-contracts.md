@@ -15,6 +15,8 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
   them as prediction confidence or trading signals.
 - Repeated sources must not be presented as independent evidence. If duplicated data is present,
   only the best retained source should influence the ticker row.
+- RSS-derived news evidence must keep link/title/publication metadata and must not infer ticker
+  relevance unless the symbol or a known alias appears in the item text.
 
 ## Prohibited output
 

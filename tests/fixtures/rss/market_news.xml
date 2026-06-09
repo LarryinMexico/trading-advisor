@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>Local Market Fixture</title>
+    <link>https://example.test/markets</link>
+    <description>Fixture market news feed</description>
+    <item>
+      <title>NVIDIA and CoreWeave expand AI infrastructure partnership</title>
+      <link>https://example.test/news/nvda-crwv-ai-infra</link>
+      <guid>nvda-crwv-ai-infra</guid>
+      <pubDate>Tue, 09 Jun 2026 13:45:00 GMT</pubDate>
+      <description><![CDATA[NVIDIA supply commentary and CoreWeave demand signals point to resilient AI infrastructure spending.]]></description>
+    </item>
+    <item>
+      <title>Private credit market update without watchlist ticker</title>
+      <link>https://example.test/news/private-credit</link>
+      <guid>private-credit</guid>
+      <pubDate>Tue, 09 Jun 2026 14:15:00 GMT</pubDate>
+      <description>This item should not be retained because no configured ticker appears.</description>
+    </item>
+  </channel>
+</rss>

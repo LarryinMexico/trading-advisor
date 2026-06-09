@@ -1,6 +1,9 @@
 .venv/
 .agents/
 .codex/
+AGENTS.md
+plan.md
+.DS_Store
 .ruff_cache/
 .pytest_cache/
 __pycache__/

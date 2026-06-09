@@ -14,11 +14,14 @@ def test_env_example_does_not_require_openai_keys() -> None:
     assert "GEMINI_API_KEY" in env_text
 
 
-def test_codex_local_harness_paths_are_gitignored() -> None:
+def test_agent_local_harness_paths_are_gitignored() -> None:
     gitignore = (ROOT / ".gitignore").read_text()
 
     assert ".agents/" in gitignore
     assert ".codex/" in gitignore
+    assert "AGENTS.md" in gitignore
+    assert "plan.md" in gitignore
+    assert ".DS_Store" in gitignore
 
 
 def test_config_loaders_keep_live_api_disabled_by_default() -> None:

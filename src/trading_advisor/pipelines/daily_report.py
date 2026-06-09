@@ -20,7 +20,7 @@ from trading_advisor.reports.builder import build_watchlist_report_payload
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
-from trading_advisor.settings import load_watchlist
+from trading_advisor.settings import load_rss_feed_config, load_symbol_config, load_watchlist
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[3]
 def run_daily_report(
     *,
     watchlist_path: Path = Path("config/watchlist.yml"),
+    symbols_path: Path = Path("config/symbols.yml"),
+    rss_feeds_path: Path = Path("config/rss_feeds.yml"),
     fixture_path: Path | None = None,
     stooq_csv_dir: Path | None = None,
     rss_xml_paths: list[Path] | None = None,
@@ -41,6 +43,8 @@ def run_daily_report(
     report_date = report_date or date.today().isoformat()
     schema_path = ROOT / "db/schema.sql"
     watchlist = load_watchlist(watchlist_path)
+    symbols = load_symbol_config(symbols_path)
+    rss_feeds = load_rss_feed_config(rss_feeds_path)
     if not watchlist.tickers:
         raise ValueError("config/watchlist.yml must contain at least one ticker")
 
@@ -48,9 +52,15 @@ def run_daily_report(
     if stooq_csv_dir is not None:
         items.extend(load_stooq_csv_dir_items(watchlist.tickers, stooq_csv_dir))
     for rss_xml_path in rss_xml_paths or []:
-        items.extend(load_rss_xml_path_items(rss_xml_path, watchlist=watchlist.tickers))
-    for rss_url in rss_urls or []:
-        items.extend(_collect_rss_url_items(rss_url, watchlist.tickers))
+        items.extend(
+            load_rss_xml_path_items(
+                rss_xml_path,
+                watchlist=watchlist.tickers,
+                aliases_by_symbol=symbols.aliases_by_symbol,
+            )
+        )
+    for rss_url in [*rss_feeds.feeds, *(rss_urls or [])]:
+        items.extend(_collect_rss_url_items(rss_url, watchlist.tickers, symbols.aliases_by_symbol))
     if use_stooq_live:
         items.extend(_collect_stooq_live_items(watchlist.tickers))
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -97,6 +107,8 @@ def run_daily_report(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a watchlist-driven daily report.")
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
+    parser.add_argument("--symbols-path", type=Path, default=Path("config/symbols.yml"))
+    parser.add_argument("--rss-feeds-path", type=Path, default=Path("config/rss_feeds.yml"))
     parser.add_argument("--fixture-path", type=Path, default=None)
     parser.add_argument("--stooq-csv-dir", type=Path, default=None)
     parser.add_argument("--rss-xml-path", type=Path, action="append", default=[])
@@ -108,6 +120,8 @@ def main() -> None:
     args = parser.parse_args()
     result = run_daily_report(
         watchlist_path=args.watchlist_path,
+        symbols_path=args.symbols_path,
+        rss_feeds_path=args.rss_feeds_path,
         fixture_path=args.fixture_path,
         stooq_csv_dir=args.stooq_csv_dir,
         rss_xml_paths=args.rss_xml_path,
@@ -136,9 +150,17 @@ def _collect_stooq_live_items(watchlist: list[str]) -> list[object]:
     return items
 
 
-def _collect_rss_url_items(url: str, watchlist: list[str]) -> list[object]:
+def _collect_rss_url_items(
+    url: str,
+    watchlist: list[str],
+    aliases_by_symbol: dict[str, tuple[str, ...]],
+) -> list[object]:
     try:
-        return collect_rss_url_items(url, watchlist=watchlist)
+        return collect_rss_url_items(
+            url,
+            watchlist=watchlist,
+            aliases_by_symbol=aliases_by_symbol,
+        )
     except (OSError, TimeoutError, ValueError) as exc:
         print(f"Skipping RSS live data for {url}: {exc}")
         return []

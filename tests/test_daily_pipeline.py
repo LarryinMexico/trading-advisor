@@ -53,6 +53,7 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
 def test_daily_report_pipeline_can_include_rss_text_evidence(tmp_path: Path) -> None:
     result = run_daily_report(
         watchlist_path=ROOT / "config/watchlist.yml",
+        symbols_path=ROOT / "config/symbols.yml",
         fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
         rss_xml_paths=[ROOT / "tests/fixtures/rss/market_news.xml"],
         output_dir=tmp_path,

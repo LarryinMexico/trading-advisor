@@ -31,6 +31,9 @@ RSS live feeds are also opt-in:
 uv run python -m trading_advisor.pipelines.daily_report --rss-url https://example.com/feed.xml
 ```
 
+Persistent RSS feed URLs can be stored in `config/rss_feeds.yml`. Ticker aliases used to tag
+RSS items are configured in `config/symbols.yml`.
+
 ## Secrets
 
 Do not commit `.env` or provider keys. OpenAI API keys are outside the project boundary.

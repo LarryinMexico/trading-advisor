@@ -1,6 +1,12 @@
 from pathlib import Path
 
-from trading_advisor.settings import load_provider_config, load_report_config, load_watchlist
+from trading_advisor.settings import (
+    load_provider_config,
+    load_report_config,
+    load_rss_feed_config,
+    load_symbol_config,
+    load_watchlist,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,3 +49,17 @@ def test_watchlist_uses_current_v0_ai_infrastructure_tickers() -> None:
     assert "CRWV" in watchlist.tickers
     assert "UNH" not in watchlist.tickers
     assert "DIS" not in watchlist.tickers
+
+
+def test_symbol_config_loads_aliases_for_rss_tagging() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+
+    assert symbols.aliases_by_symbol["CRWV"] == ("CoreWeave",)
+    assert "Nebius Group" in symbols.aliases_by_symbol["NBIS"]
+    assert "NVIDIA" in symbols.aliases_by_symbol["NVDA"]
+
+
+def test_rss_feed_config_defaults_to_empty_list() -> None:
+    feeds = load_rss_feed_config(ROOT / "config/rss_feeds.yml")
+
+    assert feeds.feeds == []

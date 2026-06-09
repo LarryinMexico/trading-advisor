@@ -1,0 +1,41 @@
+symbols:
+  NVDA:
+    company_name: NVIDIA
+    aliases:
+      - NVIDIA
+      - Nvidia
+  CRWV:
+    company_name: CoreWeave
+    aliases:
+      - CoreWeave
+  NBIS:
+    company_name: Nebius
+    aliases:
+      - Nebius
+      - Nebius Group
+  MSFT:
+    company_name: Microsoft
+    aliases:
+      - Microsoft
+  AAPL:
+    company_name: Apple
+    aliases:
+      - Apple
+  AMZN:
+    company_name: Amazon
+    aliases:
+      - Amazon
+  GOOGL:
+    company_name: Alphabet
+    aliases:
+      - Google
+      - Alphabet
+  META:
+    company_name: Meta Platforms
+    aliases:
+      - Meta
+      - Facebook
+  TSLA:
+    company_name: Tesla
+    aliases:
+      - Tesla

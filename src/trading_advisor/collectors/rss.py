@@ -16,12 +16,19 @@ def parse_rss_xml(
     feed_name: str,
     xml_text: str,
     watchlist: list[str],
+    aliases_by_symbol: dict[str, tuple[str, ...]] | None = None,
     fetched_at: str | None = None,
 ) -> list[SourceItem]:
     root = ET.fromstring(xml_text)
     items: list[SourceItem] = []
     for element in root.findall("./channel/item"):
-        item = _parse_item_element(feed_name, element, watchlist, fetched_at=fetched_at)
+        item = _parse_item_element(
+            feed_name,
+            element,
+            watchlist,
+            aliases_by_symbol=aliases_by_symbol or {},
+            fetched_at=fetched_at,
+        )
         if item is not None:
             items.append(item)
     return items
@@ -31,12 +38,14 @@ def load_rss_xml_path_items(
     path: Path,
     *,
     watchlist: list[str],
+    aliases_by_symbol: dict[str, tuple[str, ...]] | None = None,
     fetched_at: str | None = None,
 ) -> list[SourceItem]:
     return parse_rss_xml(
         feed_name=path.stem,
         xml_text=path.read_text(),
         watchlist=watchlist,
+        aliases_by_symbol=aliases_by_symbol,
         fetched_at=fetched_at,
     )
 
@@ -45,6 +54,7 @@ def collect_rss_url_items(
     url: str,
     *,
     watchlist: list[str],
+    aliases_by_symbol: dict[str, tuple[str, ...]] | None = None,
     timeout: float = 10.0,
 ) -> list[SourceItem]:
     request = Request(url, headers={"User-Agent": "trading-advisor/0.1 local research"})
@@ -54,6 +64,7 @@ def collect_rss_url_items(
         feed_name=_feed_name_from_url(url),
         xml_text=xml_text,
         watchlist=watchlist,
+        aliases_by_symbol=aliases_by_symbol,
     )
 
 
@@ -62,6 +73,7 @@ def _parse_item_element(
     element: ET.Element,
     watchlist: list[str],
     *,
+    aliases_by_symbol: dict[str, tuple[str, ...]],
     fetched_at: str | None,
 ) -> SourceItem | None:
     title = _text(element, "title")
@@ -70,7 +82,7 @@ def _parse_item_element(
     guid = _text(element, "guid") or _slug(title)
     published_at = _parse_pub_date(_text(element, "pubDate"))
     text_for_symbols = f"{title} {description}"
-    symbols = _tag_symbols(text_for_symbols, watchlist)
+    symbols = _tag_symbols(text_for_symbols, watchlist, aliases_by_symbol=aliases_by_symbol)
     if not symbols:
         return None
 
@@ -98,7 +110,12 @@ def _parse_item_element(
     )
 
 
-def _tag_symbols(text: str, watchlist: list[str]) -> set[str]:
+def _tag_symbols(
+    text: str,
+    watchlist: list[str],
+    *,
+    aliases_by_symbol: dict[str, tuple[str, ...]],
+) -> set[str]:
     lower_text = text.lower()
     found: set[str] = set()
     for symbol in watchlist:
@@ -108,23 +125,11 @@ def _tag_symbols(text: str, watchlist: list[str]) -> set[str]:
         if re.search(rf"(?<![A-Z0-9]){re.escape(normalized)}(?![A-Z0-9])", text):
             found.add(normalized)
             continue
-        if _company_alias(normalized) in lower_text:
-            found.add(normalized)
+        for alias in aliases_by_symbol.get(normalized, ()):
+            if alias.lower() in lower_text:
+                found.add(normalized)
+                break
     return found
-
-
-def _company_alias(symbol: str) -> str:
-    aliases = {
-        "CRWV": "coreweave",
-        "GOOGL": "google",
-        "NVDA": "nvidia",
-        "META": "meta",
-        "MSFT": "microsoft",
-        "TSLA": "tesla",
-        "AAPL": "apple",
-        "AMZN": "amazon",
-    }
-    return aliases.get(symbol, symbol.lower())
 
 
 def _summary(title: str, description: str) -> str:

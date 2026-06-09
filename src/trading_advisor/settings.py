@@ -13,6 +13,17 @@ class WatchlistConfig:
 
 
 @dataclass(frozen=True)
+class SymbolConfig:
+    aliases_by_symbol: dict[str, tuple[str, ...]]
+    company_name_by_symbol: dict[str, str]
+
+
+@dataclass(frozen=True)
+class RssFeedConfig:
+    feeds: list[str]
+
+
+@dataclass(frozen=True)
 class ProviderDefinition:
     name: str
     api_key_env: str | None = None
@@ -51,6 +62,43 @@ def load_watchlist(path: Path) -> WatchlistConfig:
         raise ValueError("watchlist tickers must be a list of strings")
     normalized = [ticker.strip().upper() for ticker in tickers if ticker.strip()]
     return WatchlistConfig(tickers=normalized)
+
+
+def load_symbol_config(path: Path) -> SymbolConfig:
+    data = _load_yaml(path)
+    symbols_data = data.get("symbols", {})
+    if not isinstance(symbols_data, dict):
+        raise ValueError("symbols must be a mapping")
+
+    aliases_by_symbol: dict[str, tuple[str, ...]] = {}
+    company_name_by_symbol: dict[str, str] = {}
+    for raw_symbol, raw_config in symbols_data.items():
+        symbol = str(raw_symbol).strip().upper()
+        if not symbol:
+            continue
+        if not isinstance(raw_config, dict):
+            raise ValueError(f"symbol config for {symbol} must be a mapping")
+        company_name = str(raw_config.get("company_name", symbol)).strip() or symbol
+        raw_aliases = raw_config.get("aliases", [])
+        if not isinstance(raw_aliases, list) or not all(
+            isinstance(alias, str) for alias in raw_aliases
+        ):
+            raise ValueError(f"aliases for {symbol} must be a list of strings")
+        aliases = tuple(alias.strip() for alias in raw_aliases if alias.strip())
+        aliases_by_symbol[symbol] = aliases
+        company_name_by_symbol[symbol] = company_name
+    return SymbolConfig(
+        aliases_by_symbol=aliases_by_symbol,
+        company_name_by_symbol=company_name_by_symbol,
+    )
+
+
+def load_rss_feed_config(path: Path) -> RssFeedConfig:
+    data = _load_yaml(path)
+    feeds = data.get("feeds", [])
+    if not isinstance(feeds, list) or not all(isinstance(feed, str) for feed in feeds):
+        raise ValueError("feeds must be a list of strings")
+    return RssFeedConfig(feeds=[feed.strip() for feed in feeds if feed.strip()])
 
 
 def load_provider_config(path: Path) -> ProviderConfig:

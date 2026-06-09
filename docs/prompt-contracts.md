@@ -17,6 +17,8 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
   only the best retained source should influence the ticker row.
 - RSS-derived news evidence must keep link/title/publication metadata and must not infer ticker
   relevance unless the symbol or a known alias appears in the item text.
+- Ticker aliases are configuration, not model inference. Update `config/symbols.yml` when RSS
+  tagging misses a known company or product name.
 
 ## Prohibited output
 

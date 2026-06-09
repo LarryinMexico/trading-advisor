@@ -48,6 +48,8 @@ score threshold.
 ## Configuration
 
 - `config/watchlist.yml` is intentionally user-owned and should not be hardcoded in Python.
+- `config/symbols.yml` configures company names and ticker aliases for source tagging.
+- `config/rss_feeds.yml` configures optional live RSS feed URLs.
 - `config/providers.yml` configures free-tier or local-first providers.
 - `config/report.yml` configures report output defaults.
 
@@ -65,8 +67,10 @@ V0 starts offline and fixture-driven. The first keyless live-data adapter is Sto
 RSS is the first keyless text evidence adapter:
 
 - `--rss-xml-path <file>` loads local RSS XML for deterministic testing.
-- `--rss-url <url>` opts into live RSS downloads.
+- `--rss-url <url>` opts into live RSS downloads for one feed.
+- `config/rss_feeds.yml` can hold a persistent list of RSS URLs.
 - RSS items are retained only when they mention configured watchlist tickers or known aliases.
+  Aliases come from `config/symbols.yml`.
 
 ## Agent-local Guidance
 

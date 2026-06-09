@@ -42,6 +42,8 @@ an explicit `--use-stooq-live` flag.
 RSS XML is the first keyless text evidence adapter. Tests use local RSS fixtures, while live
 downloads require explicit `--rss-url` arguments. RSS items are ticker-tagged against the
 configured watchlist and dropped when they do not mention a configured symbol or known alias.
+Ticker aliases live in `config/symbols.yml`; persistent RSS feed URLs live in
+`config/rss_feeds.yml`.
 
 ## Retrieval strategy
 

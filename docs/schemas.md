@@ -20,6 +20,18 @@ Stooq daily CSV rows are normalized as `source_type = market`, `provider = stooq
 
 RSS XML items are normalized as `source_type = news`, `provider = rss:<feed_name>`, and
 `external_id = <guid or title slug>`. RSS items with no configured ticker match are dropped.
+Ticker aliases used for RSS matching are configured in `config/symbols.yml`.
+
+## Configuration contracts
+
+`config/symbols.yml`:
+
+- `symbols.<ticker>.company_name`
+- `symbols.<ticker>.aliases`: list of strings used for source tagging
+
+`config/rss_feeds.yml`:
+
+- `feeds`: list of RSS feed URLs. Empty by default.
 
 ## Memory chunk
 

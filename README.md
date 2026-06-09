@@ -41,6 +41,8 @@ Report JSON includes `evidence_sources` so each row records whether a source is 
 evidence or market context.
 Each evidence source also carries score breakdown fields for relationship, relevance, freshness,
 and source quality.
+Repeated sources are deduplicated before rendering, and weak market context can be filtered by
+score threshold.
 
 ## Configuration
 

@@ -52,3 +52,8 @@ Daily reports score evidence before rendering ticker rows. Ticker-specific sourc
 ticker evidence. Report JSON preserves `evidence_sources` with relationship, provider, source
 type, total score, relationship score, relevance score, freshness score, and quality score for
 each selected source.
+
+Evidence selection deduplicates repeated sources before rendering. The source key preference is
+URL, then provider/external id, then source id. Direct evidence and market context can use
+separate minimum score thresholds so weak or stale context does not crowd out ticker-specific
+evidence.

@@ -13,6 +13,8 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
   ticker evidence.
 - Evidence source score breakdown fields are diagnostic metadata; report prose must not treat
   them as prediction confidence or trading signals.
+- Repeated sources must not be presented as independent evidence. If duplicated data is present,
+  only the best retained source should influence the ticker row.
 
 ## Prohibited output
 

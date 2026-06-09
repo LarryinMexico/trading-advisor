@@ -60,6 +60,8 @@ Each `evidence_sources` entry includes:
 
 Direct evidence is ticker-specific. Market context comes from broad market symbols such as
 `SPY`, `QQQ`, or `TLT` and must be labeled as context, not treated as ticker-specific proof.
+Evidence selection deduplicates sources by URL first, then provider/external id, then source id.
+When duplicates exist, the highest-scoring and freshest source is retained.
 
 ## Deferred schemas
 

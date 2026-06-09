@@ -25,6 +25,8 @@ def select_evidence_for_symbol(
     *,
     max_direct: int = 3,
     max_market_context: int = 2,
+    min_direct_score: float = 0.0,
+    min_market_context_score: float = 40.0,
 ) -> list[EvidenceMatch]:
     normalized_symbol = symbol.strip().upper()
     direct_matches: list[EvidenceMatch] = []
@@ -38,6 +40,15 @@ def select_evidence_for_symbol(
             market_context_matches.append(
                 _build_match(normalized_symbol, item, relationship="market_context")
             )
+
+    direct_matches = [
+        match for match in _dedupe_best_matches(direct_matches) if match.score >= min_direct_score
+    ]
+    market_context_matches = [
+        match
+        for match in _dedupe_best_matches(market_context_matches)
+        if match.score >= min_market_context_score
+    ]
 
     return [
         *_sort_matches(direct_matches)[:max_direct],
@@ -72,6 +83,36 @@ def _sort_matches(matches: list[EvidenceMatch]) -> list[EvidenceMatch]:
             match.source_item.id,
         ),
     )
+
+
+def _dedupe_best_matches(matches: list[EvidenceMatch]) -> list[EvidenceMatch]:
+    best_by_key: dict[str, EvidenceMatch] = {}
+    for match in matches:
+        source_key = _source_key(match.source_item)
+        existing = best_by_key.get(source_key)
+        if existing is None or _is_better_match(match, existing):
+            best_by_key[source_key] = match
+    return list(best_by_key.values())
+
+
+def _is_better_match(candidate: EvidenceMatch, existing: EvidenceMatch) -> bool:
+    return (
+        candidate.score,
+        _published_sort_key(candidate.source_item),
+        candidate.source_item.id,
+    ) > (
+        existing.score,
+        _published_sort_key(existing.source_item),
+        existing.source_item.id,
+    )
+
+
+def _source_key(item: SourceItem) -> str:
+    if item.url:
+        return f"url:{item.url}"
+    if item.external_id:
+        return f"provider-external:{item.provider}:{item.external_id}"
+    return f"id:{item.id}"
 
 
 def _build_match(symbol: str, item: SourceItem, *, relationship: str) -> EvidenceMatch:

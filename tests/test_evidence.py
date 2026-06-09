@@ -96,12 +96,14 @@ def test_evidence_selection_ranks_newer_direct_sources_when_quality_is_equal() -
         symbol="MSFT",
         published_at="2026-06-01T00:00:00Z",
         summary="Microsoft cloud demand was stable earlier in the month.",
+        url="https://example.test/msft-old",
     )
     newer = _source_item(
         id="fixture-msft-new",
         symbol="MSFT",
         published_at="2026-06-09T00:00:00Z",
         summary="Microsoft cloud demand improved in the latest update.",
+        url="https://example.test/msft-new",
     )
 
     matches = select_evidence_for_symbol("MSFT", [older, newer])
@@ -110,19 +112,62 @@ def test_evidence_selection_ranks_newer_direct_sources_when_quality_is_equal() -
     assert matches[0].freshness_score > matches[1].freshness_score
 
 
+def test_evidence_selection_dedupes_same_source_and_keeps_best_match() -> None:
+    older_duplicate = _source_item(
+        id="fixture-msft-duplicate-old",
+        symbol="MSFT",
+        published_at="2026-06-01T00:00:00Z",
+        summary="Microsoft cloud demand was stable earlier in the month.",
+        url="https://example.test/msft-duplicate",
+    )
+    newer_duplicate = _source_item(
+        id="fixture-msft-duplicate-new",
+        symbol="MSFT",
+        published_at="2026-06-09T00:00:00Z",
+        summary="Microsoft cloud demand improved in the latest update.",
+        url="https://example.test/msft-duplicate",
+    )
+
+    matches = select_evidence_for_symbol("MSFT", [older_duplicate, newer_duplicate])
+
+    assert [match.source_item.id for match in matches] == ["fixture-msft-duplicate-new"]
+
+
+def test_evidence_selection_filters_market_context_below_threshold() -> None:
+    weak_market_context = _source_item(
+        id="weak-market-context",
+        symbol="SPY",
+        published_at="2020-01-01T00:00:00Z",
+        summary="Broad market context without ticker-specific relevance.",
+        provider="unknown-provider",
+        source_type="unknown",
+    )
+
+    matches = select_evidence_for_symbol(
+        "CRWV",
+        [weak_market_context],
+        min_market_context_score=60.0,
+    )
+
+    assert matches == []
+
+
 def _source_item(
     *,
     id: str,
     symbol: str,
     published_at: str,
     summary: str,
+    provider: str = "local-fixture",
+    source_type: str = "research",
+    url: str = "https://example.test/source",
 ) -> SourceItem:
     return SourceItem(
         id=id,
-        source_type="research",
-        provider="local-fixture",
+        source_type=source_type,
+        provider=provider,
         external_id=id,
-        url="https://example.test/source",
+        url=url,
         title=f"{symbol} research update",
         published_at=published_at,
         fetched_at="2026-06-09T22:00:00+08:00",

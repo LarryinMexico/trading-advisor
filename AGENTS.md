@@ -29,7 +29,7 @@ buy / hold / sell / watch stances.
 
 ## Agent skills and plugins
 - Use or install relevant skills/plugins directly when they materially improve the work.
-- Prefer repo-local skills for repeated project workflows.
+- Keep agent-local harness files such as `.agents/` and `.codex/` untracked unless the user explicitly changes this boundary.
 - Do not install broker, trading execution, or paid OpenAI-specific integrations unless the user explicitly changes the project boundary.
 
 ## Development rules

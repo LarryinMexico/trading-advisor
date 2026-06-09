@@ -40,8 +40,9 @@ The sample report writes outputs to `output/` and uses fixture data only.
 - `config/providers.yml` configures free-tier or local-first providers.
 - `config/report.yml` configures report output defaults.
 
-## Skills
+## Agent-local Guidance
 
-Repo-local skills live under `.agents/skills/` and describe repeated workflows for market
-reports, data ingestion, and repo maintenance. Codex may use relevant skills/plugins directly,
-but broker, execution, or paid OpenAI-specific integrations remain outside the project boundary.
+Codex may use relevant local skills/plugins directly while working on this project, but
+agent-local harness files such as `.agents/` and `.codex/` are not part of the repository
+contract and should remain untracked. Broker, execution, or paid OpenAI-specific integrations
+remain outside the project boundary.

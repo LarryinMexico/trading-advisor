@@ -1,6 +1,0 @@
-approval_policy = "on-request"
-default_permissions = ":workspace"
-model_reasoning_effort = "medium"
-model_verbosity = "medium"
-
-# Project boundary: do not configure OpenAI API MCP servers or Codex Automation here.

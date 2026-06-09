@@ -1,0 +1,26 @@
+from pathlib import Path
+
+from trading_advisor.settings import load_provider_config, load_report_config, load_watchlist
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_env_example_does_not_require_openai_keys() -> None:
+    env_text = (ROOT / ".env.example").read_text()
+
+    assert "OPENAI_API_KEY" not in env_text
+    assert "OPENAI_PROJECT_ID" not in env_text
+    assert "GROQ_API_KEY" in env_text
+    assert "GEMINI_API_KEY" in env_text
+
+
+def test_config_loaders_keep_live_api_disabled_by_default() -> None:
+    providers = load_provider_config(ROOT / "config/providers.yml")
+    report = load_report_config(ROOT / "config/report.yml")
+    watchlist = load_watchlist(ROOT / "config/watchlist.yml")
+
+    assert providers.live_api_enabled is False
+    assert providers.default_llm_provider == "groq"
+    assert providers.providers["groq"].max_requests_per_run == 0
+    assert report.output_dir == "output"
+    assert watchlist.tickers == []

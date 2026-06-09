@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import argparse
+from datetime import date
+from importlib.resources import files
+from pathlib import Path
+
+from trading_advisor.collectors.fixtures import load_fixture_source_items
+from trading_advisor.db import (
+    connect_database,
+    initialize_database,
+    insert_report,
+    upsert_source_items,
+)
+from trading_advisor.memory.retrieval import index_source_items
+from trading_advisor.models import PipelineResult
+from trading_advisor.reports.builder import build_sample_report_payload
+from trading_advisor.reports.render_html import render_html
+from trading_advisor.reports.render_json import render_json
+from trading_advisor.reports.render_markdown import render_markdown
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def run_sample_report(
+    *,
+    fixture_path: Path | None = None,
+    output_dir: Path = Path("output"),
+    db_path: Path = Path("data/app.db"),
+    report_date: str | None = None,
+) -> PipelineResult:
+    fixture_path = fixture_path or _default_fixture_path()
+    report_date = report_date or date.today().isoformat()
+    schema_path = ROOT / "db/schema.sql"
+
+    items = load_fixture_source_items(fixture_path)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with connect_database(db_path) as conn:
+        initialize_database(conn, schema_path)
+        upsert_source_items(conn, items)
+        index_source_items(conn, items)
+        payload = build_sample_report_payload(items, report_date=report_date)
+        json_text = render_json(payload)
+        markdown = render_markdown(payload)
+        html = render_html(payload)
+        insert_report(
+            conn,
+            report_type=str(payload["report_type"]),
+            report_date=str(payload["report_date"]),
+            generated_at=str(payload["generated_at"]),
+            provider_json=render_json(payload["provider"]),
+            content_md=markdown,
+            content_html=html,
+            json_payload=json_text,
+        )
+
+    stem = f"{report_date}-sample-report"
+    json_path = output_dir / f"{stem}.json"
+    markdown_path = output_dir / f"{stem}.md"
+    html_path = output_dir / f"{stem}.html"
+    json_path.write_text(json_text)
+    markdown_path.write_text(markdown)
+    html_path.write_text(html)
+    return PipelineResult(
+        json_path=json_path,
+        markdown_path=markdown_path,
+        html_path=html_path,
+        db_path=db_path,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate a fixture-driven sample report.")
+    parser.add_argument("--fixture-path", type=Path, default=None)
+    parser.add_argument("--output-dir", type=Path, default=Path("output"))
+    parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
+    parser.add_argument("--report-date", default=None)
+    args = parser.parse_args()
+    result = run_sample_report(
+        fixture_path=args.fixture_path,
+        output_dir=args.output_dir,
+        db_path=args.db_path,
+        report_date=args.report_date,
+    )
+    print(f"Wrote {result.json_path}")
+    print(f"Wrote {result.markdown_path}")
+    print(f"Wrote {result.html_path}")
+
+
+def _default_fixture_path() -> Path:
+    return Path(files("trading_advisor.fixtures").joinpath("sample_source_items.json"))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,34 @@
+# Architecture
+
+`trading-advisor` is a local-first research harness. V0 proves the repo shape,
+data contracts, SQLite retrieval, and fixture-driven report generation before any live API work.
+
+## V0 flow
+
+```text
+fixtures
+  -> normalize source items
+  -> store source metadata and chunks in SQLite
+  -> retrieve evidence with FTS5
+  -> build report payload
+  -> render JSON, Markdown, and HTML
+```
+
+## Boundaries
+
+The system stops at decision-support research reports. It can express a research stance
+of `buy`, `hold`, `sell`, or `watch`, but it must not produce executable trading instructions,
+position sizing, portfolio allocation, broker integration, or autonomous rebalancing.
+
+## Provider strategy
+
+V0 runs without external APIs. Later provider adapters may add low-key-dependency sources such
+as RSS, SEC data, Stooq-style market data, Groq, Gemini, or Ollama. Provider names, model names,
+quota limits, and live API enablement must remain configurable.
+
+OpenAI paid API services are not part of this project.
+
+## Retrieval strategy
+
+V0 uses SQLite + FTS5. Embeddings and vector databases are deferred until local retrieval is
+insufficient and a free or local embedding path is selected.

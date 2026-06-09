@@ -1,0 +1,27 @@
+# Prompt Contracts
+
+V0 prompt contracts are represented as JSON-shaped report payloads and local guardrail tests.
+
+## Required report constraints
+
+- Every ticker row must include stance, horizon, confidence, rationale, evidence, risks, and source ids.
+- Stance must be one of `buy`, `hold`, `sell`, or `watch`.
+- Horizon must be `swing` or `long-term`.
+- Confidence must be between 0 and 1.
+- Rationale must cite evidence rather than inventing unsupported claims.
+
+## Prohibited output
+
+Report text and LLM outputs consumed by code must not include:
+
+- broker integration instructions
+- order placement instructions
+- position sizing
+- portfolio allocation
+- autonomous rebalancing
+- OpenAI API key requirements
+
+## V0 model policy
+
+V0 sample reports must run without LLM API keys. Groq, Gemini, and Ollama are allowed as
+future configurable providers, but external model calls are disabled by default.

@@ -1,0 +1,5 @@
+report_type: sample
+output_dir: output
+timezone: Asia/Taipei
+default_horizon: swing
+min_confidence: 0.0

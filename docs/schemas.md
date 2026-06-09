@@ -1,0 +1,50 @@
+# Schemas
+
+This document is the source of truth for V0 data contracts.
+
+## Source item
+
+- `id`: stable source id
+- `source_type`: `news`, `filing`, `market`, `research`, or `fixture`
+- `provider`: provider or fixture name
+- `external_id`: provider-specific id
+- `url`: optional source URL
+- `title`: human-readable title
+- `published_at`: ISO timestamp or date string
+- `fetched_at`: ISO timestamp or date string
+- `summary`: normalized source summary
+- `symbols`: list of related US ticker symbols
+
+## Memory chunk
+
+- `source_item_id`: source item id
+- `chunk_index`: zero-based index
+- `chunk_text`: chunk text used for FTS5 retrieval
+
+## Report payload
+
+- `report_type`: `daily`, `weekly`, or `sample`
+- `report_date`: ISO date string
+- `generated_at`: ISO datetime string
+- `provider`: LLM/provider metadata object
+- `warnings`: list of missing-data or guardrail warnings
+- `tickers`: watchlist rows
+
+Each ticker row must include:
+
+- `symbol`
+- `company_name`
+- `stance`: `buy`, `hold`, `sell`, or `watch`
+- `horizon`: `swing` or `long-term`
+- `confidence`: number between 0 and 1
+- `rationale`
+- `evidence`: list of short evidence strings
+- `risks`: list of risk strings
+- `source_ids`: list of source ids used for the row
+
+## Deferred schemas
+
+- Embeddings
+- YouTube transcripts
+- Broker accounts
+- Portfolio holdings

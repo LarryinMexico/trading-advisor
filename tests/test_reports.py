@@ -1,0 +1,26 @@
+from pathlib import Path
+
+from trading_advisor.collectors.fixtures import load_fixture_source_items
+from trading_advisor.reports.builder import build_sample_report_payload, validate_report_payload
+from trading_advisor.reports.render_html import render_html
+from trading_advisor.reports.render_json import render_json
+from trading_advisor.reports.render_markdown import render_markdown
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_report_payload_and_renderers_cover_required_outputs() -> None:
+    items = load_fixture_source_items(ROOT / "tests/fixtures/sample_report/source_items.json")
+    payload = build_sample_report_payload(items, report_date="2026-06-08")
+
+    validate_report_payload(payload)
+    markdown = render_markdown(payload)
+    html = render_html(payload)
+    json_text = render_json(payload)
+
+    assert payload["report_type"] == "sample"
+    assert {row["symbol"] for row in payload["tickers"]} == {"MSFT", "TSLA", "SPY"}
+    assert "| Symbol | Stance | Horizon | Confidence | Rationale | Evidence | Risks |" in markdown
+    assert "<table>" in html
+    assert '"report_type": "sample"' in json_text
+    assert all(row["source_ids"] for row in payload["tickers"])

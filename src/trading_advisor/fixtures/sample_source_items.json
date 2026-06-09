@@ -1,0 +1,38 @@
+[
+  {
+    "id": "fixture-msft-ai-capex",
+    "source_type": "fixture",
+    "provider": "local-fixture",
+    "external_id": "msft-001",
+    "url": "https://example.test/msft-ai-capex",
+    "title": "Microsoft cloud demand remains firm while AI capex rises",
+    "published_at": "2026-06-08T13:30:00Z",
+    "fetched_at": "2026-06-08T14:00:00Z",
+    "summary": "Microsoft reported resilient cloud demand, but management commentary highlighted higher AI infrastructure spending and margin pressure risk.",
+    "symbols": ["MSFT"]
+  },
+  {
+    "id": "fixture-tsla-delivery-risk",
+    "source_type": "fixture",
+    "provider": "local-fixture",
+    "external_id": "tsla-001",
+    "url": "https://example.test/tsla-delivery-risk",
+    "title": "Tesla delivery estimates revised lower",
+    "published_at": "2026-06-08T15:00:00Z",
+    "fetched_at": "2026-06-08T15:10:00Z",
+    "summary": "Analysts revised Tesla delivery estimates lower after regional registration data weakened and price incentives increased.",
+    "symbols": ["TSLA"]
+  },
+  {
+    "id": "fixture-spy-market-breadth",
+    "source_type": "fixture",
+    "provider": "local-fixture",
+    "external_id": "spy-001",
+    "url": "https://example.test/spy-market-breadth",
+    "title": "US market breadth improves despite rate uncertainty",
+    "published_at": "2026-06-08T16:00:00Z",
+    "fetched_at": "2026-06-08T16:05:00Z",
+    "summary": "US equity breadth improved across sectors while investors continued to monitor rate-cut timing and earnings revisions.",
+    "symbols": ["SPY", "MSFT", "TSLA"]
+  }
+]

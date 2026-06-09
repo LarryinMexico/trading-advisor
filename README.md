@@ -1,0 +1,47 @@
+# trading-advisor
+
+Local-first decision-support research system for a user-defined US stock watchlist.
+
+The V0 milestone builds the harness, schema, fixture-driven sample report, and tests.
+It does not require OpenAI API keys, Codex Automation, broker APIs, or paid infrastructure.
+
+## Scope
+
+- Produces Markdown, HTML, and JSON research reports.
+- Supports evidence-backed `buy`, `hold`, `sell`, and `watch` stances.
+- Uses SQLite + FTS5 for local retrieval.
+- Keeps providers configurable and starts with fixtures before live APIs.
+
+## Non-goals
+
+- Trade execution
+- Broker integration
+- Order placement
+- Position sizing
+- Portfolio allocation
+- Autonomous rebalancing
+- OpenAI paid API services
+- Codex Automation
+
+## Quickstart
+
+```bash
+uv sync --all-extras --dev
+uv run pytest -q
+uv run ruff check .
+uv run python -m trading_advisor.pipelines.sample_report
+```
+
+The sample report writes outputs to `output/` and uses fixture data only.
+
+## Configuration
+
+- `config/watchlist.yml` is intentionally user-owned and should not be hardcoded in Python.
+- `config/providers.yml` configures free-tier or local-first providers.
+- `config/report.yml` configures report output defaults.
+
+## Skills
+
+Repo-local skills live under `.agents/skills/` and describe repeated workflows for market
+reports, data ingestion, and repo maintenance. Codex may use relevant skills/plugins directly,
+but broker, execution, or paid OpenAI-specific integrations remain outside the project boundary.

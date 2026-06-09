@@ -30,4 +30,13 @@ def test_config_loaders_keep_live_api_disabled_by_default() -> None:
     assert providers.default_llm_provider == "groq"
     assert providers.providers["groq"].max_requests_per_run == 0
     assert report.output_dir == "output"
-    assert watchlist.tickers == []
+    assert watchlist.tickers
+
+
+def test_watchlist_uses_current_v0_ai_infrastructure_tickers() -> None:
+    watchlist = load_watchlist(ROOT / "config/watchlist.yml")
+
+    assert "NBIS" in watchlist.tickers
+    assert "CRWV" in watchlist.tickers
+    assert "UNH" not in watchlist.tickers
+    assert "DIS" not in watchlist.tickers

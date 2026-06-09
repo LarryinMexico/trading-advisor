@@ -45,6 +45,37 @@ def build_sample_report_payload(
     return payload
 
 
+def build_watchlist_report_payload(
+    items: list[SourceItem],
+    *,
+    watchlist: list[str],
+    report_type: str,
+    report_date: str,
+    timezone: str = "Asia/Taipei",
+) -> dict[str, object]:
+    by_symbol: dict[str, list[SourceItem]] = defaultdict(list)
+    for item in items:
+        for symbol in item.symbols:
+            by_symbol[symbol].append(item)
+
+    missing_symbols = [symbol for symbol in watchlist if symbol not in by_symbol]
+    tickers = [_build_ticker_row(symbol, by_symbol.get(symbol, [])) for symbol in watchlist]
+    payload: dict[str, object] = {
+        "report_type": report_type,
+        "report_date": report_date,
+        "generated_at": datetime.now(ZoneInfo(timezone)).isoformat(timespec="seconds"),
+        "provider": {
+            "name": "fixture",
+            "model": "deterministic-local",
+            "live_api_enabled": False,
+        },
+        "warnings": _watchlist_warnings(missing_symbols),
+        "tickers": tickers,
+    }
+    validate_report_payload(payload)
+    return payload
+
+
 def validate_report_payload(payload: dict[str, object]) -> None:
     tickers = payload.get("tickers")
     if not isinstance(tickers, list) or not tickers:
@@ -76,6 +107,19 @@ def validate_report_payload(payload: dict[str, object]) -> None:
 
 
 def _build_ticker_row(symbol: str, items: list[SourceItem]) -> dict[str, object]:
+    if not items:
+        return {
+            "symbol": symbol,
+            "company_name": symbol,
+            "stance": "watch",
+            "horizon": "swing",
+            "confidence": 0.0,
+            "rationale": f"{symbol} is marked watch because no fixture evidence is available.",
+            "evidence": [f"No fixture evidence found for {symbol}."],
+            "risks": ["No current source evidence is available in the local fixture set."],
+            "source_ids": ["missing-fixture-evidence"],
+        }
+
     combined = " ".join(item.summary for item in items).lower()
     stance = _classify_stance(combined)
     confidence = _confidence_for_stance(stance, len(items))
@@ -131,6 +175,18 @@ def _risks_for_text(text: str) -> list[str]:
 def _rationale_for(symbol: str, stance: str, evidence: list[str]) -> str:
     first_evidence = evidence[0] if evidence else "No evidence available."
     return f"{symbol} is marked {stance} based on fixture evidence: {first_evidence}"
+
+
+def _watchlist_warnings(missing_symbols: list[str]) -> list[str]:
+    warnings = [
+        "Fixture-driven V0 report; not based on live market data.",
+        "Research stance only; no trade execution, sizing, allocation, or broker actions.",
+    ]
+    if missing_symbols:
+        warnings.append(
+            "No fixture evidence found for: " + ", ".join(sorted(missing_symbols)) + "."
+        )
+    return warnings
 
 
 def _assert_text_fields_safe(row: dict[str, object]) -> None:

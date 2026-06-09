@@ -1,2 +1,22 @@
-# User-owned watchlist. Add real tickers here before live report work.
-tickers: []
+# V0 research watchlist. Tickers only; keep company names and metadata out of code.
+tickers:
+  - SPY
+  - QQQ
+  - TLT
+  - NVDA
+  - MSFT
+  - AAPL
+  - AMZN
+  - GOOGL
+  - META
+  - AVGO
+  - AMD
+  - PLTR
+  - TSLA
+  - JPM
+  - XOM
+  - LLY
+  - NBIS
+  - COST
+  - MCD
+  - CRWV

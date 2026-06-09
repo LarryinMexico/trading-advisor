@@ -30,15 +30,21 @@ uv sync --all-extras --dev
 uv run pytest -q
 uv run ruff check .
 uv run python -m trading_advisor.pipelines.sample_report
+uv run python -m trading_advisor.pipelines.daily_report
 ```
 
-The sample report writes outputs to `output/` and uses fixture data only.
+The sample and daily report commands write outputs to `output/` and use fixture data only.
+The daily report is watchlist-driven, so tickers with no fixture evidence are retained and
+marked `watch` with missing-data warnings.
 
 ## Configuration
 
 - `config/watchlist.yml` is intentionally user-owned and should not be hardcoded in Python.
 - `config/providers.yml` configures free-tier or local-first providers.
 - `config/report.yml` configures report output defaults.
+
+The V0 watchlist is US-listed and research-oriented. It includes `NBIS` for Nebius and
+`CRWV` for CoreWeave. This is a test universe for report generation, not investment advice.
 
 ## Agent-local Guidance
 

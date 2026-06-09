@@ -10,6 +10,7 @@ uv run pytest -q
 uv run ruff check .
 uv run ruff format --check .
 uv run python -m trading_advisor.pipelines.sample_report
+uv run python -m trading_advisor.pipelines.daily_report
 ```
 
 ## Secrets

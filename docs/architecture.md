@@ -10,9 +10,14 @@ fixtures
   -> normalize source items
   -> store source metadata and chunks in SQLite
   -> retrieve evidence with FTS5
+  -> combine evidence with config/watchlist.yml
   -> build report payload
   -> render JSON, Markdown, and HTML
 ```
+
+The daily report path must preserve the configured watchlist even when the fixture set has no
+matching source evidence for a ticker. Missing-evidence rows use a `watch` stance and explicit
+warnings so report coverage is visible instead of silently dropping tickers.
 
 ## Boundaries
 

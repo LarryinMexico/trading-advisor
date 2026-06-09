@@ -3,6 +3,7 @@ from pathlib import Path
 from trading_advisor.collectors.fixtures import load_fixture_source_items
 from trading_advisor.collectors.stooq import load_stooq_csv_dir_items
 from trading_advisor.memory.evidence import select_evidence_for_symbol
+from trading_advisor.models import SourceItem
 from trading_advisor.reports.builder import build_watchlist_report_payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,78 @@ def test_watchlist_report_records_evidence_sources_with_relationships() -> None:
             "source_id": "fixture-spy-market-breadth",
             "relationship": "market_context",
             "score": row["evidence_sources"][0]["score"],
+            "relationship_score": row["evidence_sources"][0]["relationship_score"],
+            "relevance_score": row["evidence_sources"][0]["relevance_score"],
+            "freshness_score": row["evidence_sources"][0]["freshness_score"],
+            "quality_score": row["evidence_sources"][0]["quality_score"],
             "provider": "local-fixture",
             "source_type": "fixture",
         }
     ]
+
+
+def test_evidence_score_breakdown_exposes_freshness_relevance_and_quality() -> None:
+    fixture_items = load_fixture_source_items(
+        ROOT / "tests/fixtures/sample_report/source_items.json"
+    )
+    stooq_items = load_stooq_csv_dir_items(
+        ["NBIS"],
+        ROOT / "tests/fixtures/stooq",
+        fetched_at="2026-06-09T22:00:00+08:00",
+    )
+
+    match = select_evidence_for_symbol("NBIS", fixture_items + stooq_items)[0]
+
+    assert match.source_item.id == "stooq-nbis-2026-06-09"
+    assert match.relevance_score > 0
+    assert match.freshness_score > 0
+    assert match.quality_score > 0
+    assert match.score == round(
+        match.relationship_score
+        + match.relevance_score
+        + match.freshness_score
+        + match.quality_score,
+        3,
+    )
+
+
+def test_evidence_selection_ranks_newer_direct_sources_when_quality_is_equal() -> None:
+    older = _source_item(
+        id="fixture-msft-old",
+        symbol="MSFT",
+        published_at="2026-06-01T00:00:00Z",
+        summary="Microsoft cloud demand was stable earlier in the month.",
+    )
+    newer = _source_item(
+        id="fixture-msft-new",
+        symbol="MSFT",
+        published_at="2026-06-09T00:00:00Z",
+        summary="Microsoft cloud demand improved in the latest update.",
+    )
+
+    matches = select_evidence_for_symbol("MSFT", [older, newer])
+
+    assert matches[0].source_item.id == "fixture-msft-new"
+    assert matches[0].freshness_score > matches[1].freshness_score
+
+
+def _source_item(
+    *,
+    id: str,
+    symbol: str,
+    published_at: str,
+    summary: str,
+) -> SourceItem:
+    return SourceItem(
+        id=id,
+        source_type="research",
+        provider="local-fixture",
+        external_id=id,
+        url="https://example.test/source",
+        title=f"{symbol} research update",
+        published_at=published_at,
+        fetched_at="2026-06-09T22:00:00+08:00",
+        summary=summary,
+        symbols=(symbol,),
+        raw={},
+    )

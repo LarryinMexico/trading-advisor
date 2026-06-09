@@ -11,6 +11,8 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
 - Rationale must cite evidence rather than inventing unsupported claims.
 - Market-wide evidence must be labeled as market context and must not be described as direct
   ticker evidence.
+- Evidence source score breakdown fields are diagnostic metadata; report prose must not treat
+  them as prediction confidence or trading signals.
 
 ## Prohibited output
 

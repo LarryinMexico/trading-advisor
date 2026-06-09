@@ -51,6 +51,10 @@ Each `evidence_sources` entry includes:
 - `source_id`
 - `relationship`: `direct` or `market_context`
 - `score`: deterministic relevance score
+- `relationship_score`: score contribution from direct vs market-context relationship
+- `relevance_score`: score contribution from ticker/source text relevance
+- `freshness_score`: score contribution from source publication date
+- `quality_score`: score contribution from provider and source-type reliability
 - `provider`
 - `source_type`
 

@@ -39,6 +39,8 @@ The daily report is watchlist-driven, so tickers with no fixture evidence are re
 marked `watch` with missing-data warnings.
 Report JSON includes `evidence_sources` so each row records whether a source is direct ticker
 evidence or market context.
+Each evidence source also carries score breakdown fields for relationship, relevance, freshness,
+and source quality.
 
 ## Configuration
 

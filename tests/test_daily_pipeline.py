@@ -45,3 +45,6 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
     assert "No direct evidence found for NBIS" not in markdown
     assert '"relationship": "direct"' in json_text
     assert '"relationship": "market_context"' in json_text
+    assert '"freshness_score"' in json_text
+    assert '"quality_score"' in json_text
+    assert '"relevance_score"' in json_text

@@ -69,6 +69,8 @@ RSS is the first keyless text evidence adapter:
 - `--rss-xml-path <file>` loads local RSS XML for deterministic testing.
 - `--rss-url <url>` opts into live RSS downloads for one feed.
 - `config/rss_feeds.yml` can hold a persistent list of RSS URLs.
+- `--use-config-rss-feeds` opts into the URLs stored in `config/rss_feeds.yml`.
+- Configured RSS feeds are not fetched by the default command.
 - RSS items are retained only when they mention configured watchlist tickers or known aliases.
   Aliases come from `config/symbols.yml`.
 

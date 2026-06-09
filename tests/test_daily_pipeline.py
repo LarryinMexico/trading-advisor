@@ -1,5 +1,9 @@
 from pathlib import Path
 
+import pytest
+
+import trading_advisor.pipelines.daily_report as daily_report
+from trading_advisor.models import SourceItem
 from trading_advisor.pipelines.daily_report import run_daily_report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,3 +72,73 @@ def test_daily_report_pipeline_can_include_rss_text_evidence(tmp_path: Path) -> 
     assert "CoreWeave demand signals" in markdown
     assert '"symbol": "CRWV"' in json_text
     assert '"relationship": "direct"' in json_text
+
+
+def test_daily_report_ignores_configured_rss_feeds_until_opted_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rss_feeds_path = tmp_path / "rss_feeds.yml"
+    rss_feeds_path.write_text("feeds:\n  - https://example.test/market.xml\n")
+
+    def fail_if_live_rss_is_used(*_args: object, **_kwargs: object) -> list[SourceItem]:
+        raise AssertionError("configured RSS feeds must remain disabled by default")
+
+    monkeypatch.setattr(daily_report, "_collect_rss_url_items", fail_if_live_rss_is_used)
+
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        symbols_path=ROOT / "config/symbols.yml",
+        rss_feeds_path=rss_feeds_path,
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-09",
+    )
+
+    assert result.json_path.exists()
+
+
+def test_daily_report_can_opt_into_configured_rss_feeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rss_feeds_path = tmp_path / "rss_feeds.yml"
+    rss_feeds_path.write_text("feeds:\n  - https://example.test/market.xml\n")
+
+    def fake_rss_items(*_args: object, **_kwargs: object) -> list[SourceItem]:
+        return [
+            SourceItem(
+                id="rss-config-coreweave-demand",
+                source_type="news",
+                provider="rss:configured-feed",
+                external_id="coreweave-demand",
+                url="https://example.test/coreweave-demand",
+                title="CoreWeave demand signals improve",
+                published_at="2026-06-09T12:00:00Z",
+                fetched_at="2026-06-09T12:05:00Z",
+                summary=(
+                    "CoreWeave reported stronger AI infrastructure demand from "
+                    "enterprise customers."
+                ),
+                symbols=("CRWV",),
+                raw={"fixture": True},
+            )
+        ]
+
+    monkeypatch.setattr(daily_report, "_collect_rss_url_items", fake_rss_items)
+
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        symbols_path=ROOT / "config/symbols.yml",
+        rss_feeds_path=rss_feeds_path,
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        use_config_rss_feeds=True,
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-09",
+    )
+
+    json_text = result.json_path.read_text()
+
+    assert "rss-config-coreweave-demand" in json_text

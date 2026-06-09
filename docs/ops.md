@@ -34,6 +34,14 @@ uv run python -m trading_advisor.pipelines.daily_report --rss-url https://exampl
 Persistent RSS feed URLs can be stored in `config/rss_feeds.yml`. Ticker aliases used to tag
 RSS items are configured in `config/symbols.yml`.
 
+To fetch URLs from `config/rss_feeds.yml`, opt in explicitly:
+
+```bash
+uv run python -m trading_advisor.pipelines.daily_report --use-config-rss-feeds
+```
+
+The default daily command does not fetch configured RSS feeds.
+
 ## Secrets
 
 Do not commit `.env` or provider keys. OpenAI API keys are outside the project boundary.

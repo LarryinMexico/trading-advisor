@@ -34,6 +34,7 @@ def run_daily_report(
     stooq_csv_dir: Path | None = None,
     rss_xml_paths: list[Path] | None = None,
     rss_urls: list[str] | None = None,
+    use_config_rss_feeds: bool = False,
     use_stooq_live: bool = False,
     output_dir: Path = Path("output"),
     db_path: Path = Path("data/app.db"),
@@ -59,7 +60,8 @@ def run_daily_report(
                 aliases_by_symbol=symbols.aliases_by_symbol,
             )
         )
-    for rss_url in [*rss_feeds.feeds, *(rss_urls or [])]:
+    configured_rss_urls = rss_feeds.feeds if use_config_rss_feeds else []
+    for rss_url in [*configured_rss_urls, *(rss_urls or [])]:
         items.extend(_collect_rss_url_items(rss_url, watchlist.tickers, symbols.aliases_by_symbol))
     if use_stooq_live:
         items.extend(_collect_stooq_live_items(watchlist.tickers))
@@ -113,6 +115,7 @@ def main() -> None:
     parser.add_argument("--stooq-csv-dir", type=Path, default=None)
     parser.add_argument("--rss-xml-path", type=Path, action="append", default=[])
     parser.add_argument("--rss-url", action="append", default=[])
+    parser.add_argument("--use-config-rss-feeds", action="store_true")
     parser.add_argument("--use-stooq-live", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
@@ -126,6 +129,7 @@ def main() -> None:
         stooq_csv_dir=args.stooq_csv_dir,
         rss_xml_paths=args.rss_xml_path,
         rss_urls=args.rss_url,
+        use_config_rss_feeds=args.use_config_rss_feeds,
         use_stooq_live=args.use_stooq_live,
         output_dir=args.output_dir,
         db_path=args.db_path,

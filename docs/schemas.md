@@ -33,6 +33,8 @@ Ticker aliases used for RSS matching are configured in `config/symbols.yml`.
 
 - `feeds`: list of RSS feed URLs. Empty by default.
 
+The daily pipeline fetches these URLs only when `--use-config-rss-feeds` is provided.
+
 ## Memory chunk
 
 - `source_item_id`: source item id

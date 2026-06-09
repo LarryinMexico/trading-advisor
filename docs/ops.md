@@ -78,6 +78,7 @@ Then run one provider command:
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <groq-model>
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider gemini --llm-model <gemini-model>
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider ollama --llm-model <local-model>
+uv run python scripts/report_status.py output/2026-06-09-daily-report.json
 ```
 
 For Ollama, no API key is required. Keep `OLLAMA_BASE_URL=http://localhost:11434` unless you

@@ -31,3 +31,4 @@ class PipelineResult:
     json_path: object
     html_path: object
     db_path: object
+    synthesis_status: str | None = None

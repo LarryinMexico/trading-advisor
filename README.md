@@ -35,6 +35,7 @@ uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fi
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
 uv run python scripts/check_groq_models.py
+uv run python scripts/report_status.py output/<date>-daily-report.json
 ```
 
 The sample and daily report commands write JSON and HTML outputs to `output/` and use fixture
@@ -92,6 +93,12 @@ External LLM synthesis is opt-in and guarded by `config/providers.yml`:
 
 If the provider is disabled, missing credentials, unavailable, or returns invalid JSON, the
 pipeline falls back to local deterministic synthesis and still writes JSON and HTML.
+
+Use `scripts/report_status.py` to inspect whether synthesis came from Groq or fallback:
+
+```bash
+uv run python scripts/report_status.py output/2026-06-09-daily-report.json
+```
 
 Groq model checks can be run locally with:
 

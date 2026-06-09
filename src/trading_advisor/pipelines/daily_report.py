@@ -21,6 +21,7 @@ from trading_advisor.reports.builder import build_watchlist_report_payload
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
+from trading_advisor.reports.status import synthesis_status_line
 from trading_advisor.settings import (
     load_env_file,
     load_provider_config,
@@ -97,6 +98,7 @@ def run_daily_report(
             provider_name=llm_provider,
             model=llm_model,
         )
+        synthesis_status = synthesis_status_line(payload)
         json_text = render_json(payload)
         markdown = render_markdown(payload)
         html = render_html(payload)
@@ -120,6 +122,7 @@ def run_daily_report(
         json_path=json_path,
         html_path=html_path,
         db_path=db_path,
+        synthesis_status=synthesis_status,
     )
 
 
@@ -162,6 +165,8 @@ def main() -> None:
     )
     print(f"Wrote {result.json_path}")
     print(f"Wrote {result.html_path}")
+    if result.synthesis_status:
+        print(result.synthesis_status)
 
 
 def _default_fixture_path() -> Path:

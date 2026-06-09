@@ -30,6 +30,8 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     assert "No direct evidence found for NBIS; using market context." in html
     assert '<td class="symbol">CRWV</td>' in html
     assert 'class="watchlist-table"' in html
+    assert result.synthesis_status is not None
+    assert result.synthesis_status.startswith("Synthesis provider=")
 
 
 def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) -> None:

@@ -4,11 +4,13 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
 
 ## Required report constraints
 
-- Every ticker row must include stance, horizon, confidence, rationale, evidence, risks, and source ids.
+- Every ticker row must include stance, horizon, confidence, rationale, evidence, evidence sources, risks, and source ids.
 - Stance must be one of `buy`, `hold`, `sell`, or `watch`.
 - Horizon must be `swing` or `long-term`.
 - Confidence must be between 0 and 1.
 - Rationale must cite evidence rather than inventing unsupported claims.
+- Market-wide evidence must be labeled as market context and must not be described as direct
+  ticker evidence.
 
 ## Prohibited output
 

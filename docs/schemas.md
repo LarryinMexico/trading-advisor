@@ -42,8 +42,20 @@ Each ticker row must include:
 - `confidence`: number between 0 and 1
 - `rationale`
 - `evidence`: list of short evidence strings
+- `evidence_sources`: list of source metadata objects
 - `risks`: list of risk strings
 - `source_ids`: list of source ids used for the row
+
+Each `evidence_sources` entry includes:
+
+- `source_id`
+- `relationship`: `direct` or `market_context`
+- `score`: deterministic relevance score
+- `provider`
+- `source_type`
+
+Direct evidence is ticker-specific. Market context comes from broad market symbols such as
+`SPY`, `QQQ`, or `TLT` and must be labeled as context, not treated as ticker-specific proof.
 
 ## Deferred schemas
 

@@ -23,7 +23,7 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     assert '"symbol": "CRWV"' in json_text
     assert '"symbol": "UNH"' not in json_text
     assert '"symbol": "DIS"' not in json_text
-    assert "No fixture evidence found for NBIS" in markdown
+    assert "No direct evidence found for NBIS; using market context." in markdown
     assert "<td>CRWV</td>" in html
 
 
@@ -42,4 +42,6 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
 
     assert "stooq-nbis-2026-06-09" in json_text
     assert "NBIS closed at 46.90" in markdown
-    assert "No fixture evidence found for NBIS" not in markdown
+    assert "No direct evidence found for NBIS" not in markdown
+    assert '"relationship": "direct"' in json_text
+    assert '"relationship": "market_context"' in json_text

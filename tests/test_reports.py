@@ -24,3 +24,4 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
     assert "<table>" in html
     assert '"report_type": "sample"' in json_text
     assert all(row["source_ids"] for row in payload["tickers"])
+    assert all(row["evidence_sources"] for row in payload["tickers"])

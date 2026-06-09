@@ -37,6 +37,8 @@ uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fi
 The sample and daily report commands write outputs to `output/` and use fixture data only.
 The daily report is watchlist-driven, so tickers with no fixture evidence are retained and
 marked `watch` with missing-data warnings.
+Report JSON includes `evidence_sources` so each row records whether a source is direct ticker
+evidence or market context.
 
 ## Configuration
 

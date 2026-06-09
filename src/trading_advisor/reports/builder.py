@@ -5,6 +5,12 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from trading_advisor.llm.guardrails import assert_no_prohibited_content
+from trading_advisor.memory.evidence import (
+    EvidenceMatch,
+    evidence_source_payload,
+    has_direct_evidence,
+    select_evidence_for_symbol,
+)
 from trading_advisor.models import SourceItem
 
 VALID_STANCES = {"buy", "hold", "sell", "watch"}
@@ -53,13 +59,14 @@ def build_watchlist_report_payload(
     report_date: str,
     timezone: str = "Asia/Taipei",
 ) -> dict[str, object]:
-    by_symbol: dict[str, list[SourceItem]] = defaultdict(list)
-    for item in items:
-        for symbol in item.symbols:
-            by_symbol[symbol].append(item)
-
-    missing_symbols = [symbol for symbol in watchlist if symbol not in by_symbol]
-    tickers = [_build_ticker_row(symbol, by_symbol.get(symbol, [])) for symbol in watchlist]
+    evidence_by_symbol = {symbol: select_evidence_for_symbol(symbol, items) for symbol in watchlist}
+    missing_direct_symbols = [
+        symbol for symbol, matches in evidence_by_symbol.items() if not has_direct_evidence(matches)
+    ]
+    tickers = [
+        _build_ticker_row_from_matches(symbol, matches)
+        for symbol, matches in evidence_by_symbol.items()
+    ]
     payload: dict[str, object] = {
         "report_type": report_type,
         "report_date": report_date,
@@ -69,7 +76,7 @@ def build_watchlist_report_payload(
             "model": "deterministic-local",
             "live_api_enabled": False,
         },
-        "warnings": _watchlist_warnings(missing_symbols),
+        "warnings": _watchlist_warnings(missing_direct_symbols),
         "tickers": tickers,
     }
     validate_report_payload(payload)
@@ -98,6 +105,7 @@ def validate_report_payload(payload: dict[str, object]) -> None:
             "company_name",
             "rationale",
             "evidence",
+            "evidence_sources",
             "risks",
             "source_ids",
         ]:
@@ -118,6 +126,7 @@ def _build_ticker_row(symbol: str, items: list[SourceItem]) -> dict[str, object]
             "evidence": [f"No fixture evidence found for {symbol}."],
             "risks": ["No current source evidence is available in the local fixture set."],
             "source_ids": ["missing-fixture-evidence"],
+            "evidence_sources": [],
         }
 
     combined = " ".join(item.summary for item in items).lower()
@@ -134,8 +143,52 @@ def _build_ticker_row(symbol: str, items: list[SourceItem]) -> dict[str, object]
         "confidence": confidence,
         "rationale": rationale,
         "evidence": evidence,
+        "evidence_sources": [
+            {
+                "source_id": item.id,
+                "relationship": "direct",
+                "score": 100.0,
+                "provider": item.provider,
+                "source_type": item.source_type,
+            }
+            for item in items
+        ],
         "risks": risks,
         "source_ids": [item.id for item in items],
+    }
+
+
+def _build_ticker_row_from_matches(
+    symbol: str,
+    matches: list[EvidenceMatch],
+) -> dict[str, object]:
+    if not matches:
+        return _build_ticker_row(symbol, [])
+
+    direct_matches = [match for match in matches if match.relationship == "direct"]
+    source_items = [match.source_item for match in matches]
+    combined = " ".join(item.summary for item in source_items).lower()
+    has_direct = bool(direct_matches)
+    stance = _classify_stance(combined) if has_direct else "watch"
+    confidence = _confidence_for_stance(stance, len(direct_matches or matches))
+    if not has_direct:
+        confidence = min(confidence, 0.35)
+    evidence = [_evidence_text(symbol, match, has_direct=has_direct) for match in matches]
+    risks = _risks_for_text(combined)
+    rationale = _rationale_for(symbol, stance, evidence)
+    if not has_direct:
+        rationale = f"{symbol} is marked watch because only market-context evidence is available."
+    return {
+        "symbol": symbol,
+        "company_name": symbol,
+        "stance": stance,
+        "horizon": "swing",
+        "confidence": confidence,
+        "rationale": rationale,
+        "evidence": evidence,
+        "evidence_sources": [evidence_source_payload(match) for match in matches],
+        "risks": risks,
+        "source_ids": [match.source_item.id for match in matches],
     }
 
 
@@ -177,16 +230,27 @@ def _rationale_for(symbol: str, stance: str, evidence: list[str]) -> str:
     return f"{symbol} is marked {stance} based on fixture evidence: {first_evidence}"
 
 
-def _watchlist_warnings(missing_symbols: list[str]) -> list[str]:
+def _watchlist_warnings(missing_direct_symbols: list[str]) -> list[str]:
     warnings = [
         "Fixture-driven V0 report; not based on live market data.",
         "Research stance only; no trade execution, sizing, allocation, or broker actions.",
     ]
-    if missing_symbols:
+    if missing_direct_symbols:
         warnings.append(
-            "No fixture evidence found for: " + ", ".join(sorted(missing_symbols)) + "."
+            "No direct evidence found for: " + ", ".join(sorted(missing_direct_symbols)) + "."
         )
     return warnings
+
+
+def _evidence_text(symbol: str, match: EvidenceMatch, *, has_direct: bool) -> str:
+    if match.relationship == "market_context":
+        if has_direct:
+            return f"Market context: {match.source_item.summary}"
+        return (
+            f"No direct evidence found for {symbol}; using market context. "
+            f"{match.source_item.summary}"
+        )
+    return match.source_item.summary
 
 
 def _assert_text_fields_safe(row: dict[str, object]) -> None:

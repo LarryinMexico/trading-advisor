@@ -43,3 +43,11 @@ an explicit `--use-stooq-live` flag.
 
 V0 uses SQLite + FTS5. Embeddings and vector databases are deferred until local retrieval is
 insufficient and a free or local embedding path is selected.
+
+## Evidence selection
+
+Daily reports score evidence before rendering ticker rows. Ticker-specific sources are labeled
+`direct` and ranked ahead of broad-market context. Market-wide sources from symbols such as
+`SPY`, `QQQ`, or `TLT` may be attached as `market_context`, but they do not count as direct
+ticker evidence. Report JSON preserves `evidence_sources` with relationship, provider, source
+type, and score for each selected source.

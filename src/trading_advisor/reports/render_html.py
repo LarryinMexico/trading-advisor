@@ -20,6 +20,7 @@ def render_html(payload: dict[str, object]) -> str:
     warnings = "".join(
         f"<li>{escape(str(warning))}</li>" for warning in payload.get("warnings", [])
     )
+    synthesis = _render_synthesis(payload.get("synthesis"))
     title = escape(str(payload["report_type"]).title())
     report_date = escape(str(payload["report_date"]))
     return (
@@ -35,7 +36,30 @@ def render_html(payload: dict[str, object]) -> str:
         "<th>Rationale</th><th>Evidence</th><th>Risks</th></tr></thead>\n"
         f"<tbody>{''.join(rows)}</tbody>\n"
         "</table>\n"
+        f"{synthesis}"
         f"<h2>Warnings</h2><ul>{warnings}</ul>\n"
         "</body>\n"
         "</html>\n"
     )
+
+
+def _render_synthesis(value: object) -> str:
+    if not isinstance(value, dict):
+        return ""
+    executive_summary = escape(str(value.get("executive_summary", "")))
+    key_points = _render_list(value.get("key_points"))
+    risk_notes = _render_list(value.get("risk_notes"))
+    return (
+        "<h2>Synthesis</h2>\n"
+        f"<p>{executive_summary}</p>\n"
+        "<h3>Key Points</h3>\n"
+        f"<ul>{key_points}</ul>\n"
+        "<h3>Risk Notes</h3>\n"
+        f"<ul>{risk_notes}</ul>\n"
+    )
+
+
+def _render_list(value: object) -> str:
+    if not isinstance(value, list):
+        return ""
+    return "".join(f"<li>{escape(str(item))}</li>" for item in value)

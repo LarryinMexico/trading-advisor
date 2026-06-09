@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,22 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def load_env_file(path: Path, *, override: bool = False) -> None:
+    if not path.exists():
+        return
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        if key in os.environ and not override:
+            continue
+        os.environ[key] = _strip_env_quotes(value.strip())
+
+
 def load_watchlist(path: Path) -> WatchlistConfig:
     data = _load_yaml(path)
     tickers = data.get("tickers", [])
@@ -101,7 +118,7 @@ def load_rss_feed_config(path: Path) -> RssFeedConfig:
     return RssFeedConfig(feeds=[feed.strip() for feed in feeds if feed.strip()])
 
 
-def load_provider_config(path: Path) -> ProviderConfig:
+def load_provider_config(path: Path, *, allow_env_overrides: bool = False) -> ProviderConfig:
     data = _load_yaml(path)
     providers_data = data.get("providers", {})
     if not isinstance(providers_data, dict):
@@ -113,20 +130,27 @@ def load_provider_config(path: Path) -> ProviderConfig:
             raise ValueError("provider entries must be mappings keyed by provider name")
         if name.lower() == "openai":
             raise ValueError("OpenAI providers are outside this project boundary")
+        max_requests = int(raw.get("max_requests_per_run", 0))
+        if allow_env_overrides and name in {"groq", "gemini", "ollama"}:
+            max_requests = _env_int("MAX_LLM_REQUESTS_PER_RUN", default=max_requests)
         providers[name] = ProviderDefinition(
             name=name,
             api_key_env=_optional_str(raw.get("api_key_env")),
             base_url=_optional_str(raw.get("base_url")),
             base_url_env=_optional_str(raw.get("base_url_env")),
-            max_requests_per_run=int(raw.get("max_requests_per_run", 0)),
+            max_requests_per_run=max_requests,
         )
 
     default_provider = str(data.get("default_llm_provider", "groq"))
     if default_provider not in providers:
         raise ValueError(f"default provider {default_provider!r} is not configured")
 
+    live_api_enabled = bool(data.get("live_api_enabled", False))
+    if allow_env_overrides:
+        live_api_enabled = _env_bool("ALLOW_LIVE_API", default=live_api_enabled)
+
     return ProviderConfig(
-        live_api_enabled=bool(data.get("live_api_enabled", False)),
+        live_api_enabled=live_api_enabled,
         default_llm_provider=default_provider,
         providers=providers,
     )
@@ -147,3 +171,23 @@ def _optional_str(value: object) -> str | None:
     if value is None:
         return None
     return str(value)
+
+
+def _strip_env_quotes(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value
+
+
+def _env_bool(name: str, *, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, *, default: int) -> int:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return int(value)

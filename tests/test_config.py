@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from trading_advisor.settings import (
+    load_env_file,
     load_provider_config,
     load_report_config,
     load_rss_feed_config,
@@ -63,3 +64,40 @@ def test_rss_feed_config_defaults_to_empty_list() -> None:
     feeds = load_rss_feed_config(ROOT / "config/rss_feeds.yml")
 
     assert feeds.feeds == []
+
+
+def test_env_file_can_enable_live_llm_provider_guards(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    providers_path = tmp_path / "providers.yml"
+    providers_path.write_text(
+        """
+live_api_enabled: false
+default_llm_provider: groq
+providers:
+  groq:
+    api_key_env: GROQ_API_KEY
+    base_url: https://api.groq.com/openai/v1
+    max_requests_per_run: 0
+"""
+    )
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "\n".join(
+            [
+                "GROQ_API_KEY=test-key",
+                "ALLOW_LIVE_API=true",
+                "MAX_LLM_REQUESTS_PER_RUN=1",
+            ]
+        )
+    )
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("ALLOW_LIVE_API", raising=False)
+    monkeypatch.delenv("MAX_LLM_REQUESTS_PER_RUN", raising=False)
+
+    load_env_file(env_path)
+    providers = load_provider_config(providers_path, allow_env_overrides=True)
+
+    assert providers.live_api_enabled is True
+    assert providers.providers["groq"].max_requests_per_run == 1

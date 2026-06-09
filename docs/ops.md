@@ -13,6 +13,7 @@ uv run python -m trading_advisor.pipelines.sample_report
 uv run python -m trading_advisor.pipelines.daily_report
 uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
+uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
 ```
 
 ## Optional live data
@@ -41,6 +42,49 @@ uv run python -m trading_advisor.pipelines.daily_report --use-config-rss-feeds
 ```
 
 The default daily command does not fetch configured RSS feeds.
+
+## Optional LLM synthesis
+
+The default daily report includes local deterministic synthesis and requires no API key:
+
+```bash
+uv run python -m trading_advisor.pipelines.daily_report
+```
+
+To test a live LLM provider:
+
+1. Copy `.env.example` to `.env`.
+2. Set the provider key if needed.
+3. Set `ALLOW_LIVE_API=true`.
+4. Set `MAX_LLM_REQUESTS_PER_RUN=1`.
+5. Pass `--use-llm`, `--llm-provider`, and `--llm-model`.
+
+You can also enable the same guards in `config/providers.yml` by setting
+`live_api_enabled: true` and raising the provider `max_requests_per_run` above `0`.
+
+Provider examples:
+
+```bash
+GROQ_API_KEY=...
+GEMINI_API_KEY=...
+LLM_MODEL_REPORT=<model>
+ALLOW_LIVE_API=true
+MAX_LLM_REQUESTS_PER_RUN=1
+```
+
+Then run one provider command:
+
+```bash
+uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <groq-model>
+uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider gemini --llm-model <gemini-model>
+uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider ollama --llm-model <local-model>
+```
+
+For Ollama, no API key is required. Keep `OLLAMA_BASE_URL=http://localhost:11434` unless you
+run Ollama elsewhere.
+
+If the provider call fails or returns invalid JSON, the report falls back to local deterministic
+synthesis.
 
 ## Secrets
 

@@ -34,4 +34,30 @@ Report text and LLM outputs consumed by code must not include:
 ## V0 model policy
 
 V0 sample reports must run without LLM API keys. Groq, Gemini, and Ollama are allowed as
-future configurable providers, but external model calls are disabled by default.
+configurable providers, but external model calls are disabled by default.
+
+## Optional synthesis contract
+
+When optional LLM synthesis is enabled, the model must return only this JSON object:
+
+```json
+{
+  "executive_summary": "string",
+  "key_points": ["string"],
+  "risk_notes": ["string"]
+}
+```
+
+The synthesis layer may summarize the deterministic report, but it must not overwrite ticker
+stances, confidence, evidence sources, or source ids. If the provider is disabled, missing a
+model/key, unavailable, or returns invalid JSON, the pipeline must attach a local deterministic
+fallback synthesis and still generate the report.
+
+All synthesis text must pass the same project guardrails as report rows:
+
+- no broker integration instructions
+- no order placement instructions
+- no position sizing
+- no portfolio allocation
+- no autonomous rebalancing
+- no OpenAI API key requirements

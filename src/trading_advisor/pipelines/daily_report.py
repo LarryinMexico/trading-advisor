@@ -14,13 +14,20 @@ from trading_advisor.db import (
     insert_report,
     upsert_source_items,
 )
+from trading_advisor.llm.synthesis import add_synthesis_to_payload
 from trading_advisor.memory.retrieval import index_source_items
 from trading_advisor.models import PipelineResult
 from trading_advisor.reports.builder import build_watchlist_report_payload
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
-from trading_advisor.settings import load_rss_feed_config, load_symbol_config, load_watchlist
+from trading_advisor.settings import (
+    load_env_file,
+    load_provider_config,
+    load_rss_feed_config,
+    load_symbol_config,
+    load_watchlist,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -30,12 +37,16 @@ def run_daily_report(
     watchlist_path: Path = Path("config/watchlist.yml"),
     symbols_path: Path = Path("config/symbols.yml"),
     rss_feeds_path: Path = Path("config/rss_feeds.yml"),
+    providers_path: Path = Path("config/providers.yml"),
     fixture_path: Path | None = None,
     stooq_csv_dir: Path | None = None,
     rss_xml_paths: list[Path] | None = None,
     rss_urls: list[str] | None = None,
     use_config_rss_feeds: bool = False,
     use_stooq_live: bool = False,
+    use_llm: bool = False,
+    llm_provider: str | None = None,
+    llm_model: str | None = None,
     output_dir: Path = Path("output"),
     db_path: Path = Path("data/app.db"),
     report_date: str | None = None,
@@ -43,9 +54,11 @@ def run_daily_report(
     fixture_path = fixture_path or _default_fixture_path()
     report_date = report_date or date.today().isoformat()
     schema_path = ROOT / "db/schema.sql"
+    load_env_file(Path(".env"))
     watchlist = load_watchlist(watchlist_path)
     symbols = load_symbol_config(symbols_path)
     rss_feeds = load_rss_feed_config(rss_feeds_path)
+    provider_config = load_provider_config(providers_path, allow_env_overrides=True)
     if not watchlist.tickers:
         raise ValueError("config/watchlist.yml must contain at least one ticker")
 
@@ -76,6 +89,13 @@ def run_daily_report(
             watchlist=watchlist.tickers,
             report_type="daily",
             report_date=report_date,
+        )
+        add_synthesis_to_payload(
+            payload,
+            provider_config=provider_config,
+            use_live_llm=use_llm,
+            provider_name=llm_provider,
+            model=llm_model,
         )
         json_text = render_json(payload)
         markdown = render_markdown(payload)
@@ -111,12 +131,16 @@ def main() -> None:
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
     parser.add_argument("--symbols-path", type=Path, default=Path("config/symbols.yml"))
     parser.add_argument("--rss-feeds-path", type=Path, default=Path("config/rss_feeds.yml"))
+    parser.add_argument("--providers-path", type=Path, default=Path("config/providers.yml"))
     parser.add_argument("--fixture-path", type=Path, default=None)
     parser.add_argument("--stooq-csv-dir", type=Path, default=None)
     parser.add_argument("--rss-xml-path", type=Path, action="append", default=[])
     parser.add_argument("--rss-url", action="append", default=[])
     parser.add_argument("--use-config-rss-feeds", action="store_true")
     parser.add_argument("--use-stooq-live", action="store_true")
+    parser.add_argument("--use-llm", action="store_true")
+    parser.add_argument("--llm-provider", default=None)
+    parser.add_argument("--llm-model", default=None)
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
     parser.add_argument("--report-date", default=None)
@@ -125,12 +149,16 @@ def main() -> None:
         watchlist_path=args.watchlist_path,
         symbols_path=args.symbols_path,
         rss_feeds_path=args.rss_feeds_path,
+        providers_path=args.providers_path,
         fixture_path=args.fixture_path,
         stooq_csv_dir=args.stooq_csv_dir,
         rss_xml_paths=args.rss_xml_path,
         rss_urls=args.rss_url,
         use_config_rss_feeds=args.use_config_rss_feeds,
         use_stooq_live=args.use_stooq_live,
+        use_llm=args.use_llm,
+        llm_provider=args.llm_provider,
+        llm_model=args.llm_model,
         output_dir=args.output_dir,
         db_path=args.db_path,
         report_date=args.report_date,

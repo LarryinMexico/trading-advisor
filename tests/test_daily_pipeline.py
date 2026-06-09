@@ -45,7 +45,10 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
     markdown = result.markdown_path.read_text()
 
     assert "stooq-nbis-2026-06-09" in json_text
+    assert '"synthesis"' in json_text
+    assert '"model": "deterministic-fallback"' in json_text
     assert "NBIS closed at 46.90" in markdown
+    assert "## Synthesis" in markdown
     assert "No direct evidence found for NBIS" not in markdown
     assert '"relationship": "direct"' in json_text
     assert '"relationship": "market_context"' in json_text

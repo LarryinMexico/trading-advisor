@@ -26,6 +26,18 @@ def render_markdown(payload: dict[str, object]) -> str:
                 risks=_cell("; ".join(row["risks"])),
             )
         )
+    synthesis = payload.get("synthesis")
+    if isinstance(synthesis, dict):
+        lines.extend(["", "## Synthesis", ""])
+        lines.append(_cell(synthesis.get("executive_summary", "")))
+        key_points = synthesis.get("key_points", [])
+        if isinstance(key_points, list) and key_points:
+            lines.extend(["", "### Key Points", ""])
+            lines.extend(f"- {_cell(point)}" for point in key_points)
+        risk_notes = synthesis.get("risk_notes", [])
+        if isinstance(risk_notes, list) and risk_notes:
+            lines.extend(["", "### Risk Notes", ""])
+            lines.extend(f"- {_cell(note)}" for note in risk_notes)
     warnings = payload.get("warnings", [])
     if warnings:
         lines.extend(["", "## Warnings", ""])

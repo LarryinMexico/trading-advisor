@@ -47,8 +47,17 @@ The daily pipeline fetches these URLs only when `--use-config-rss-feeds` is prov
 - `report_date`: ISO date string
 - `generated_at`: ISO datetime string
 - `provider`: LLM/provider metadata object
+- `synthesis`: optional local or LLM-generated synthesis object
 - `warnings`: list of missing-data or guardrail warnings
 - `tickers`: watchlist rows
+
+`synthesis` includes:
+
+- `executive_summary`
+- `key_points`
+- `risk_notes`
+- `coverage`: deterministic coverage metadata when fallback synthesis is used
+- `provider`: provider name, model, live API status, and fallback reason
 
 Each ticker row must include:
 

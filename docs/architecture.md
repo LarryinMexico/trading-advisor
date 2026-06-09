@@ -33,6 +33,11 @@ quota limits, and live API enablement must remain configurable.
 
 OpenAI paid API services are not part of this project.
 
+Optional LLM synthesis is a post-processing layer over the deterministic report. It may add an
+executive summary, key points, and risk notes, but it must not overwrite ticker stances,
+confidence, source ids, or evidence attribution. When live LLM access is disabled or fails, the
+pipeline attaches a local deterministic fallback synthesis and still writes the report.
+
 ## First live-data adapter
 
 Stooq daily CSV is the first keyless market-data adapter. It normalizes daily OHLCV CSV rows

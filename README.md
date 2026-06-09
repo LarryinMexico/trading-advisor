@@ -33,6 +33,7 @@ uv run python -m trading_advisor.pipelines.sample_report
 uv run python -m trading_advisor.pipelines.daily_report
 uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
+uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
 ```
 
 The sample and daily report commands write outputs to `output/` and use fixture data only.
@@ -44,6 +45,8 @@ Each evidence source also carries score breakdown fields for relationship, relev
 and source quality.
 Repeated sources are deduplicated before rendering, and weak market context can be filtered by
 score threshold.
+Daily report JSON also includes a `synthesis` section. By default it is generated locally and
+deterministically, so no API key is required.
 
 ## Configuration
 
@@ -73,6 +76,20 @@ RSS is the first keyless text evidence adapter:
 - Configured RSS feeds are not fetched by the default command.
 - RSS items are retained only when they mention configured watchlist tickers or known aliases.
   Aliases come from `config/symbols.yml`.
+
+## Optional LLM Synthesis
+
+External LLM synthesis is opt-in and guarded by `config/providers.yml`:
+
+- `live_api_enabled` must be `true`, or `.env` must set `ALLOW_LIVE_API=true`.
+- The selected provider must have `max_requests_per_run` greater than `0`, or `.env` must set
+  `MAX_LLM_REQUESTS_PER_RUN` above `0`.
+- `--use-llm` must be passed.
+- `--llm-provider` may be `groq`, `gemini`, or `ollama`.
+- `--llm-model` must be provided unless `LLM_MODEL_REPORT` is set.
+
+If the provider is disabled, missing credentials, unavailable, or returns invalid JSON, the
+pipeline falls back to local deterministic synthesis and still writes JSON, Markdown, and HTML.
 
 ## Agent-local Guidance
 

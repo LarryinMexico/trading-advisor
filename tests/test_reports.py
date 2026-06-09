@@ -21,7 +21,8 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
     assert payload["report_type"] == "sample"
     assert {row["symbol"] for row in payload["tickers"]} == {"MSFT", "TSLA", "SPY"}
     assert "| Symbol | Stance | Horizon | Confidence | Rationale | Evidence | Risks |" in markdown
-    assert "<table>" in html
+    assert 'class="watchlist-table"' in html
+    assert "<style>" in html
     assert '"report_type": "sample"' in json_text
     assert all(row["source_ids"] for row in payload["tickers"])
     assert all(row["evidence_sources"] for row in payload["tickers"])

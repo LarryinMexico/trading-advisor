@@ -67,7 +67,7 @@ Provider examples:
 ```bash
 GROQ_API_KEY=...
 GEMINI_API_KEY=...
-LLM_MODEL_REPORT=<model>
+LLM_MODEL_REPORT=openai/gpt-oss-120b
 ALLOW_LIVE_API=true
 MAX_LLM_REQUESTS_PER_RUN=1
 ```
@@ -85,6 +85,16 @@ run Ollama elsewhere.
 
 If the provider call fails or returns invalid JSON, the report falls back to local deterministic
 synthesis.
+
+Before asking the main report pipeline to use Groq, check which models are available to your
+current key:
+
+```bash
+uv run python scripts/check_groq_models.py
+```
+
+The script calls Groq `/models` and then sends a minimal chat completion probe for each
+candidate. It does not print the API key.
 
 ## Secrets
 

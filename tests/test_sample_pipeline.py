@@ -18,4 +18,4 @@ def test_sample_report_pipeline_writes_json_markdown_and_html(tmp_path: Path) ->
     assert result.html_path.exists()
     assert '"report_type": "sample"' in result.json_path.read_text()
     assert "| Symbol | Stance | Horizon | Confidence |" in result.markdown_path.read_text()
-    assert "<table>" in result.html_path.read_text()
+    assert 'class="watchlist-table"' in result.html_path.read_text()

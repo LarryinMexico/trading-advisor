@@ -173,13 +173,19 @@ def _post_json(
     request = Request(
         url,
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", **headers},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "trading-advisor/0.1",
+            **headers,
+        },
         method="POST",
     )
     try:
         with urlopen(request, timeout=timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except HTTPError as exc:
+        raise ProviderCallError(f"LLM provider request failed: {http_error_message(exc)}") from exc
+    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise ProviderCallError(f"LLM provider request failed: {exc}") from exc
 
 
@@ -190,6 +196,28 @@ def _required_env(name: str | None) -> str:
     if not value:
         raise ProviderCallError(f"{name} is not set")
     return value
+
+
+def http_error_message(error: HTTPError) -> str:
+    body_text = error.read().decode("utf-8", errors="replace")
+    provider_message = _provider_error_message(body_text)
+    if provider_message:
+        return f"HTTP Error {error.code}: {provider_message}"
+    return f"HTTP Error {error.code}: {body_text or error.reason}"
+
+
+def _provider_error_message(body_text: str) -> str | None:
+    try:
+        body = json.loads(body_text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return None
+    message = error.get("message")
+    return str(message) if message else None
 
 
 def _required_model(model: str | None) -> str:

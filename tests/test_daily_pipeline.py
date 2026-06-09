@@ -28,7 +28,8 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     assert '"symbol": "UNH"' not in json_text
     assert '"symbol": "DIS"' not in json_text
     assert "No direct evidence found for NBIS; using market context." in markdown
-    assert "<td>CRWV</td>" in html
+    assert '<td class="symbol">CRWV</td>' in html
+    assert 'class="watchlist-table"' in html
 
 
 def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) -> None:

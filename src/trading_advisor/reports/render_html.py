@@ -6,12 +6,13 @@ from html import escape
 def render_html(payload: dict[str, object]) -> str:
     rows = []
     for row in payload["tickers"]:
+        stance = str(row["stance"])
         rows.append(
             "<tr>"
-            f"<td>{escape(str(row['symbol']))}</td>"
-            f"<td>{escape(str(row['stance']))}</td>"
+            f'<td class="symbol">{escape(str(row["symbol"]))}</td>'
+            f'<td><span class="stance stance-{escape(stance)}">{escape(stance)}</span></td>'
             f"<td>{escape(str(row['horizon']))}</td>"
-            f"<td>{float(row['confidence']):.2f}</td>"
+            f'<td class="numeric">{float(row["confidence"]):.2f}</td>'
             f"<td>{escape(str(row['rationale']))}</td>"
             f"<td>{escape('; '.join(row['evidence']))}</td>"
             f"<td>{escape('; '.join(row['risks']))}</td>"
@@ -28,16 +29,22 @@ def render_html(payload: dict[str, object]) -> str:
         '<html lang="en">\n'
         '<head><meta charset="utf-8"><title>'
         f"{title} Report"
-        "</title></head>\n"
+        "</title>"
+        f"{_style()}"
+        "</head>\n"
         "<body>\n"
+        '<main class="page">\n'
         f"<h1>{title} Report - {report_date}</h1>\n"
-        "<table>\n"
+        '<div class="table-wrap">\n'
+        '<table class="watchlist-table">\n'
         "<thead><tr><th>Symbol</th><th>Stance</th><th>Horizon</th><th>Confidence</th>"
         "<th>Rationale</th><th>Evidence</th><th>Risks</th></tr></thead>\n"
         f"<tbody>{''.join(rows)}</tbody>\n"
         "</table>\n"
+        "</div>\n"
         f"{synthesis}"
-        f"<h2>Warnings</h2><ul>{warnings}</ul>\n"
+        f'<section class="panel"><h2>Warnings</h2><ul>{warnings}</ul></section>\n'
+        "</main>\n"
         "</body>\n"
         "</html>\n"
     )
@@ -50,12 +57,14 @@ def _render_synthesis(value: object) -> str:
     key_points = _render_list(value.get("key_points"))
     risk_notes = _render_list(value.get("risk_notes"))
     return (
+        '<section class="panel synthesis">\n'
         "<h2>Synthesis</h2>\n"
         f"<p>{executive_summary}</p>\n"
         "<h3>Key Points</h3>\n"
         f"<ul>{key_points}</ul>\n"
         "<h3>Risk Notes</h3>\n"
         f"<ul>{risk_notes}</ul>\n"
+        "</section>\n"
     )
 
 
@@ -63,3 +72,133 @@ def _render_list(value: object) -> str:
     if not isinstance(value, list):
         return ""
     return "".join(f"<li>{escape(str(item))}</li>" for item in value)
+
+
+def _style() -> str:
+    return """
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #18212f;
+  --muted: #5d6777;
+  --line: #d9dee7;
+  --head: #eef2f6;
+  --buy: #0f7b45;
+  --hold: #80620b;
+  --sell: #b42318;
+  --watch: #365f91;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.page {
+  width: min(1440px, calc(100vw - 48px));
+  margin: 28px auto 40px;
+}
+h1 {
+  margin: 0 0 18px;
+  font-size: 26px;
+  font-weight: 700;
+}
+h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+h3 {
+  margin: 16px 0 8px;
+  font-size: 14px;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.table-wrap {
+  overflow-x: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.watchlist-table {
+  width: 100%;
+  min-width: 1100px;
+  border-collapse: collapse;
+}
+.watchlist-table th {
+  background: var(--head);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: uppercase;
+}
+.watchlist-table th,
+.watchlist-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px;
+  vertical-align: top;
+}
+.watchlist-table tbody tr:nth-child(even) {
+  background: #fafbfc;
+}
+.watchlist-table tbody tr:hover {
+  background: #f1f5f9;
+}
+.symbol {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.numeric {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.stance {
+  display: inline-block;
+  min-width: 54px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  text-transform: uppercase;
+}
+.stance-buy { background: var(--buy); }
+.stance-hold { background: var(--hold); }
+.stance-sell { background: var(--sell); }
+.stance-watch { background: var(--watch); }
+.panel {
+  margin-top: 18px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.panel p {
+  margin: 0;
+}
+.panel ul {
+  margin: 0;
+  padding-left: 20px;
+}
+.panel li + li {
+  margin-top: 6px;
+}
+@media (max-width: 760px) {
+  .page {
+    width: min(100vw - 24px, 1440px);
+    margin-top: 18px;
+  }
+  h1 {
+    font-size: 21px;
+  }
+}
+</style>
+"""

@@ -31,6 +31,7 @@ uv run pytest -q
 uv run ruff check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python -m trading_advisor.pipelines.daily_report
+uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
 ```
 
 The sample and daily report commands write outputs to `output/` and use fixture data only.
@@ -45,6 +46,14 @@ marked `watch` with missing-data warnings.
 
 The V0 watchlist is US-listed and research-oriented. It includes `NBIS` for Nebius and
 `CRWV` for CoreWeave. This is a test universe for report generation, not investment advice.
+
+## Data Sources
+
+V0 starts offline and fixture-driven. The first keyless live-data adapter is Stooq daily CSV:
+
+- `--stooq-csv-dir <dir>` loads local Stooq-style CSV files for deterministic testing.
+- `--use-stooq-live` opts into live Stooq CSV downloads.
+- Live Stooq access is disabled unless the command flag is provided.
 
 ## Agent-local Guidance
 

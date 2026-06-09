@@ -11,7 +11,18 @@ uv run ruff check .
 uv run ruff format --check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python -m trading_advisor.pipelines.daily_report
+uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
 ```
+
+## Optional live data
+
+The Stooq adapter can download daily CSV data without an API key:
+
+```bash
+uv run python -m trading_advisor.pipelines.daily_report --use-stooq-live
+```
+
+Live downloads are opt-in. The default command remains fixture-driven.
 
 ## Secrets
 

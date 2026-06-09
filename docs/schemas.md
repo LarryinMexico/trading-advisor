@@ -15,6 +15,9 @@ This document is the source of truth for V0 data contracts.
 - `summary`: normalized source summary
 - `symbols`: list of related US ticker symbols
 
+Stooq daily CSV rows are normalized as `source_type = market`, `provider = stooq`, and
+`external_id = <ticker>.us`.
+
 ## Memory chunk
 
 - `source_item_id`: source item id

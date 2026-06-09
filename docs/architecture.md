@@ -33,6 +33,12 @@ quota limits, and live API enablement must remain configurable.
 
 OpenAI paid API services are not part of this project.
 
+## First live-data adapter
+
+Stooq daily CSV is the first keyless market-data adapter. It normalizes daily OHLCV CSV rows
+into `SourceItem` market evidence. Tests use local CSV fixtures, while live downloads require
+an explicit `--use-stooq-live` flag.
+
 ## Retrieval strategy
 
 V0 uses SQLite + FTS5. Embeddings and vector databases are deferred until local retrieval is

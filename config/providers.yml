@@ -11,3 +11,9 @@ providers:
   ollama:
     base_url_env: OLLAMA_BASE_URL
     max_requests_per_run: 0
+data_providers:
+  stooq:
+    kind: daily_csv
+    base_url: https://stooq.com/q/d/l/
+    api_key_required: false
+    live_enabled_by_default: false

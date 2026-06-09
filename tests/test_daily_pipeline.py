@@ -25,3 +25,21 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     assert '"symbol": "DIS"' not in json_text
     assert "No fixture evidence found for NBIS" in markdown
     assert "<td>CRWV</td>" in html
+
+
+def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) -> None:
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        stooq_csv_dir=ROOT / "tests/fixtures/stooq",
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-09",
+    )
+
+    json_text = result.json_path.read_text()
+    markdown = result.markdown_path.read_text()
+
+    assert "stooq-nbis-2026-06-09" in json_text
+    assert "NBIS closed at 46.90" in markdown
+    assert "No fixture evidence found for NBIS" not in markdown

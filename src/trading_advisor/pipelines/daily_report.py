@@ -6,6 +6,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from trading_advisor.collectors.fixtures import load_fixture_source_items
+from trading_advisor.collectors.stooq import collect_stooq_daily_item, load_stooq_csv_dir_items
 from trading_advisor.db import (
     connect_database,
     initialize_database,
@@ -27,6 +28,8 @@ def run_daily_report(
     *,
     watchlist_path: Path = Path("config/watchlist.yml"),
     fixture_path: Path | None = None,
+    stooq_csv_dir: Path | None = None,
+    use_stooq_live: bool = False,
     output_dir: Path = Path("output"),
     db_path: Path = Path("data/app.db"),
     report_date: str | None = None,
@@ -39,6 +42,10 @@ def run_daily_report(
         raise ValueError("config/watchlist.yml must contain at least one ticker")
 
     items = load_fixture_source_items(fixture_path)
+    if stooq_csv_dir is not None:
+        items.extend(load_stooq_csv_dir_items(watchlist.tickers, stooq_csv_dir))
+    if use_stooq_live:
+        items.extend(_collect_stooq_live_items(watchlist.tickers))
     output_dir.mkdir(parents=True, exist_ok=True)
 
     with connect_database(db_path) as conn:
@@ -84,6 +91,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a watchlist-driven daily report.")
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
     parser.add_argument("--fixture-path", type=Path, default=None)
+    parser.add_argument("--stooq-csv-dir", type=Path, default=None)
+    parser.add_argument("--use-stooq-live", action="store_true")
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
     parser.add_argument("--report-date", default=None)
@@ -91,6 +100,8 @@ def main() -> None:
     result = run_daily_report(
         watchlist_path=args.watchlist_path,
         fixture_path=args.fixture_path,
+        stooq_csv_dir=args.stooq_csv_dir,
+        use_stooq_live=args.use_stooq_live,
         output_dir=args.output_dir,
         db_path=args.db_path,
         report_date=args.report_date,
@@ -102,6 +113,16 @@ def main() -> None:
 
 def _default_fixture_path() -> Path:
     return Path(files("trading_advisor.fixtures").joinpath("sample_source_items.json"))
+
+
+def _collect_stooq_live_items(watchlist: list[str]) -> list[object]:
+    items = []
+    for symbol in watchlist:
+        try:
+            items.append(collect_stooq_daily_item(symbol))
+        except (OSError, TimeoutError, ValueError) as exc:
+            print(f"Skipping Stooq live data for {symbol}: {exc}")
+    return items
 
 
 if __name__ == "__main__":

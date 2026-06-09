@@ -29,6 +29,5 @@ class SearchResult:
 @dataclass(frozen=True)
 class PipelineResult:
     json_path: object
-    markdown_path: object
     html_path: object
     db_path: object

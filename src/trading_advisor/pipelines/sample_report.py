@@ -57,14 +57,11 @@ def run_sample_report(
 
     stem = f"{report_date}-sample-report"
     json_path = output_dir / f"{stem}.json"
-    markdown_path = output_dir / f"{stem}.md"
     html_path = output_dir / f"{stem}.html"
     json_path.write_text(json_text)
-    markdown_path.write_text(markdown)
     html_path.write_text(html)
     return PipelineResult(
         json_path=json_path,
-        markdown_path=markdown_path,
         html_path=html_path,
         db_path=db_path,
     )
@@ -84,7 +81,6 @@ def main() -> None:
         report_date=args.report_date,
     )
     print(f"Wrote {result.json_path}")
-    print(f"Wrote {result.markdown_path}")
     print(f"Wrote {result.html_path}")
 
 

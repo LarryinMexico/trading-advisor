@@ -12,6 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_report_payload_and_renderers_cover_required_outputs() -> None:
     items = load_fixture_source_items(ROOT / "tests/fixtures/sample_report/source_items.json")
     payload = build_sample_report_payload(items, report_date="2026-06-08")
+    payload["synthesis"] = {
+        "executive_summary": "Groq synthesis.",
+        "key_points": ["Point one."],
+        "risk_notes": ["Risk one."],
+        "provider": {
+            "name": "groq",
+            "model": "openai/gpt-oss-120b",
+            "fallback_reason": None,
+        },
+    }
 
     validate_report_payload(payload)
     markdown = render_markdown(payload)
@@ -23,6 +33,9 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
     assert "| Symbol | Stance | Horizon | Confidence | Rationale | Evidence | Risks |" in markdown
     assert 'class="watchlist-table"' in html
     assert "<style>" in html
+    assert "groq" in html
+    assert "openai/gpt-oss-120b" in html
+    assert "fallback: none" in html
     assert '"report_type": "sample"' in json_text
     assert all(row["source_ids"] for row in payload["tickers"])
     assert all(row["evidence_sources"] for row in payload["tickers"])

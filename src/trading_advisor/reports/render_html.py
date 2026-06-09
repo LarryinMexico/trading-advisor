@@ -56,9 +56,11 @@ def _render_synthesis(value: object) -> str:
     executive_summary = escape(str(value.get("executive_summary", "")))
     key_points = _render_list(value.get("key_points"))
     risk_notes = _render_list(value.get("risk_notes"))
+    provider_status = _render_provider_status(value.get("provider"))
     return (
         '<section class="panel synthesis">\n'
         "<h2>Synthesis</h2>\n"
+        f"{provider_status}"
         f"<p>{executive_summary}</p>\n"
         "<h3>Key Points</h3>\n"
         f"<ul>{key_points}</ul>\n"
@@ -72,6 +74,22 @@ def _render_list(value: object) -> str:
     if not isinstance(value, list):
         return ""
     return "".join(f"<li>{escape(str(item))}</li>" for item in value)
+
+
+def _render_provider_status(value: object) -> str:
+    if not isinstance(value, dict):
+        return ""
+    name = escape(str(value.get("name", "unknown")))
+    model = escape(str(value.get("model", "unknown")))
+    fallback = value.get("fallback_reason")
+    fallback_text = "none" if fallback in {None, ""} else str(fallback)
+    return (
+        '<div class="provider-status">'
+        f"<span>provider: {name}</span>"
+        f"<span>model: {model}</span>"
+        f"<span>fallback: {escape(fallback_text)}</span>"
+        "</div>\n"
+    )
 
 
 def _style() -> str:
@@ -190,6 +208,24 @@ h3 {
 }
 .panel li + li {
   margin-top: 6px;
+}
+.provider-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.provider-status span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 10px;
+  background: #f8fafc;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 @media (max-width: 760px) {
   .page {

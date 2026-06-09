@@ -12,7 +12,7 @@ fixtures
   -> retrieve evidence with FTS5
   -> combine evidence with config/watchlist.yml
   -> build report payload
-  -> render JSON, Markdown, and HTML
+  -> render JSON and HTML files
 ```
 
 The daily report path must preserve the configured watchlist even when the fixture set has no

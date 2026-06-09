@@ -7,7 +7,7 @@ It does not require OpenAI API keys, Codex Automation, broker APIs, or paid infr
 
 ## Scope
 
-- Produces Markdown, HTML, and JSON research reports.
+- Produces HTML and JSON research report files.
 - Supports evidence-backed `buy`, `hold`, `sell`, and `watch` stances.
 - Uses SQLite + FTS5 for local retrieval.
 - Keeps providers configurable and starts with fixtures before live APIs.
@@ -37,7 +37,8 @@ uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider
 uv run python scripts/check_groq_models.py
 ```
 
-The sample and daily report commands write outputs to `output/` and use fixture data only.
+The sample and daily report commands write JSON and HTML outputs to `output/` and use fixture
+data only.
 The daily report is watchlist-driven, so tickers with no fixture evidence are retained and
 marked `watch` with missing-data warnings.
 Report JSON includes `evidence_sources` so each row records whether a source is direct ticker
@@ -90,7 +91,7 @@ External LLM synthesis is opt-in and guarded by `config/providers.yml`:
 - `--llm-model` must be provided unless `LLM_MODEL_REPORT` is set.
 
 If the provider is disabled, missing credentials, unavailable, or returns invalid JSON, the
-pipeline falls back to local deterministic synthesis and still writes JSON, Markdown, and HTML.
+pipeline falls back to local deterministic synthesis and still writes JSON and HTML.
 
 Groq model checks can be run locally with:
 

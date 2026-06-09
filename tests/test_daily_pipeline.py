@@ -19,7 +19,6 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     )
 
     json_text = result.json_path.read_text()
-    markdown = result.markdown_path.read_text()
     html = result.html_path.read_text()
 
     assert '"report_type": "daily"' in json_text
@@ -27,7 +26,8 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     assert '"symbol": "CRWV"' in json_text
     assert '"symbol": "UNH"' not in json_text
     assert '"symbol": "DIS"' not in json_text
-    assert "No direct evidence found for NBIS; using market context." in markdown
+    assert not (tmp_path / "2026-06-09-daily-report.md").exists()
+    assert "No direct evidence found for NBIS; using market context." in html
     assert '<td class="symbol">CRWV</td>' in html
     assert 'class="watchlist-table"' in html
 
@@ -43,14 +43,14 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
     )
 
     json_text = result.json_path.read_text()
-    markdown = result.markdown_path.read_text()
+    html = result.html_path.read_text()
 
     assert "stooq-nbis-2026-06-09" in json_text
     assert '"synthesis"' in json_text
     assert '"model": "deterministic-fallback"' in json_text
-    assert "NBIS closed at 46.90" in markdown
-    assert "## Synthesis" in markdown
-    assert "No direct evidence found for NBIS" not in markdown
+    assert "NBIS closed at 46.90" in html
+    assert "<h2>Synthesis</h2>" in html
+    assert "No direct evidence found for NBIS" not in html
     assert '"relationship": "direct"' in json_text
     assert '"relationship": "market_context"' in json_text
     assert '"freshness_score"' in json_text
@@ -70,10 +70,10 @@ def test_daily_report_pipeline_can_include_rss_text_evidence(tmp_path: Path) -> 
     )
 
     json_text = result.json_path.read_text()
-    markdown = result.markdown_path.read_text()
+    html = result.html_path.read_text()
 
     assert "rss-market-news-nvda-crwv-ai-infra" in json_text
-    assert "CoreWeave demand signals" in markdown
+    assert "CoreWeave demand signals" in html
     assert '"symbol": "CRWV"' in json_text
     assert '"relationship": "direct"' in json_text
 

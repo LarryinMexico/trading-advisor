@@ -17,11 +17,23 @@ class WatchlistConfig:
 class SymbolConfig:
     aliases_by_symbol: dict[str, tuple[str, ...]]
     company_name_by_symbol: dict[str, str]
+    cik_by_symbol: dict[str, str]
+
+
+@dataclass(frozen=True)
+class RssFeedDefinition:
+    name: str
+    url: str
+    enabled: bool = False
+    category: str = "news"
 
 
 @dataclass(frozen=True)
 class RssFeedConfig:
-    feeds: list[str]
+    feeds: list[RssFeedDefinition]
+
+    def enabled_urls(self) -> list[str]:
+        return [feed.url for feed in self.feeds if feed.enabled]
 
 
 @dataclass(frozen=True)
@@ -89,6 +101,7 @@ def load_symbol_config(path: Path) -> SymbolConfig:
 
     aliases_by_symbol: dict[str, tuple[str, ...]] = {}
     company_name_by_symbol: dict[str, str] = {}
+    cik_by_symbol: dict[str, str] = {}
     for raw_symbol, raw_config in symbols_data.items():
         symbol = str(raw_symbol).strip().upper()
         if not symbol:
@@ -104,18 +117,51 @@ def load_symbol_config(path: Path) -> SymbolConfig:
         aliases = tuple(alias.strip() for alias in raw_aliases if alias.strip())
         aliases_by_symbol[symbol] = aliases
         company_name_by_symbol[symbol] = company_name
+        cik = _optional_str(raw_config.get("cik"))
+        if cik:
+            cik_by_symbol[symbol] = _normalize_cik(cik)
     return SymbolConfig(
         aliases_by_symbol=aliases_by_symbol,
         company_name_by_symbol=company_name_by_symbol,
+        cik_by_symbol=cik_by_symbol,
     )
 
 
 def load_rss_feed_config(path: Path) -> RssFeedConfig:
     data = _load_yaml(path)
-    feeds = data.get("feeds", [])
-    if not isinstance(feeds, list) or not all(isinstance(feed, str) for feed in feeds):
-        raise ValueError("feeds must be a list of strings")
-    return RssFeedConfig(feeds=[feed.strip() for feed in feeds if feed.strip()])
+    raw_feeds = data.get("feeds", [])
+    if not isinstance(raw_feeds, list):
+        raise ValueError("feeds must be a list")
+
+    feeds: list[RssFeedDefinition] = []
+    for index, raw_feed in enumerate(raw_feeds):
+        if isinstance(raw_feed, str):
+            url = raw_feed.strip()
+            if url:
+                feeds.append(
+                    RssFeedDefinition(
+                        name=f"feed-{index + 1}",
+                        url=url,
+                        enabled=True,
+                    )
+                )
+            continue
+        if not isinstance(raw_feed, dict):
+            raise ValueError("feeds must contain strings or mappings")
+        url = str(raw_feed.get("url", "")).strip()
+        if not url:
+            raise ValueError("RSS feed url is required")
+        name = str(raw_feed.get("name", f"feed-{index + 1}")).strip() or f"feed-{index + 1}"
+        category = str(raw_feed.get("category", "news")).strip() or "news"
+        feeds.append(
+            RssFeedDefinition(
+                name=name,
+                url=url,
+                enabled=bool(raw_feed.get("enabled", False)),
+                category=category,
+            )
+        )
+    return RssFeedConfig(feeds=feeds)
 
 
 def load_provider_config(path: Path, *, allow_env_overrides: bool = False) -> ProviderConfig:
@@ -191,3 +237,10 @@ def _env_int(name: str, *, default: int) -> int:
     if value is None or not value.strip():
         return default
     return int(value)
+
+
+def _normalize_cik(value: str) -> str:
+    digits = "".join(character for character in value if character.isdigit())
+    if not digits:
+        raise ValueError("CIK must contain digits")
+    return digits.zfill(10)

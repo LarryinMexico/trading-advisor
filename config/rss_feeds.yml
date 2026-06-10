@@ -1,1 +1,7 @@
+# Example only. Live RSS is never fetched unless --use-config-rss-feeds is passed.
+# feeds:
+#   - name: sec-msft
+#     url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=MSFT&output=atom
+#     enabled: false
+#     category: sec
 feeds: []

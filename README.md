@@ -34,6 +34,8 @@ uv run python -m trading_advisor.pipelines.daily_report
 uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
+uv run python scripts/run_daily.py --use-llm --llm-provider groq --llm-model <model>
+uv run python scripts/check_rss_feeds.py
 uv run python scripts/check_groq_models.py
 uv run python scripts/report_status.py output/<date>-daily-report.json
 ```
@@ -54,7 +56,7 @@ deterministically, so no API key is required.
 ## Configuration
 
 - `config/watchlist.yml` is intentionally user-owned and should not be hardcoded in Python.
-- `config/symbols.yml` configures company names and ticker aliases for source tagging.
+- `config/symbols.yml` configures company names, ticker aliases, and SEC CIKs.
 - `config/rss_feeds.yml` configures optional live RSS feed URLs.
 - `config/providers.yml` configures free-tier or local-first providers.
 - `config/report.yml` configures report output defaults.
@@ -79,6 +81,13 @@ RSS is the first keyless text evidence adapter:
 - Configured RSS feeds are not fetched by the default command.
 - RSS items are retained only when they mention configured watchlist tickers or known aliases.
   Aliases come from `config/symbols.yml`.
+
+SEC EDGAR is the first keyless filings/fundamentals adapter:
+
+- `--use-sec-live` opts into live SEC submissions and companyfacts requests.
+- `SEC_USER_AGENT` must be set before live SEC access.
+- `MAX_PROVIDER_REQUESTS_PER_RUN` must be at least `2` before live SEC access.
+- `--sec-lookback-days` and `--sec-forms` control recent filing evidence.
 
 ## Optional LLM Synthesis
 

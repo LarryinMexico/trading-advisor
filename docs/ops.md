@@ -14,6 +14,7 @@ uv run python -m trading_advisor.pipelines.daily_report
 uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
+uv run python scripts/run_daily.py --use-llm --llm-provider groq --llm-model <model>
 ```
 
 ## Optional live data
@@ -42,6 +43,28 @@ uv run python -m trading_advisor.pipelines.daily_report --use-config-rss-feeds
 ```
 
 The default daily command does not fetch configured RSS feeds.
+
+Check RSS config without fetching live feeds:
+
+```bash
+uv run python scripts/check_rss_feeds.py
+```
+
+Fetch enabled RSS feeds only when explicitly requested:
+
+```bash
+uv run python scripts/check_rss_feeds.py --use-live
+```
+
+SEC live data is opt-in and requires a descriptive User-Agent:
+
+```bash
+SEC_USER_AGENT="trading-advisor your-email@example.com"
+MAX_PROVIDER_REQUESTS_PER_RUN=2
+uv run python -m trading_advisor.pipelines.daily_report --use-sec-live --sec-lookback-days 30 --sec-forms 10-K,10-Q,8-K
+```
+
+SEC fixture-backed tests can run without live network access.
 
 ## Optional LLM synthesis
 
@@ -103,5 +126,5 @@ Do not commit `.env` or provider keys. OpenAI API keys are outside the project b
 
 ## Scheduling
 
-Codex Automation is explicitly out of scope. GitHub Actions or local cron may be considered
-after the fixture-driven and local daily report paths are stable.
+Codex Automation is explicitly out of scope. The preferred Phase 6 delivery path is local manual
+execution through `scripts/run_daily.py`; GitHub Actions or local cron may be considered later.

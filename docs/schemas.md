@@ -5,7 +5,7 @@ This document is the source of truth for V0 data contracts.
 ## Source item
 
 - `id`: stable source id
-- `source_type`: `news`, `filing`, `market`, `research`, or `fixture`
+- `source_type`: `news`, `filing`, `fundamentals`, `market`, `research`, or `fixture`
 - `provider`: provider or fixture name
 - `external_id`: provider-specific id
 - `url`: optional source URL
@@ -22,16 +22,22 @@ RSS XML items are normalized as `source_type = news`, `provider = rss:<feed_name
 `external_id = <guid or title slug>`. RSS items with no configured ticker match are dropped.
 Ticker aliases used for RSS matching are configured in `config/symbols.yml`.
 
+SEC submissions are normalized as `source_type = filing`, `provider = sec`, and
+`external_id = <accession number>`. SEC companyfacts are normalized as
+`source_type = fundamentals`, `provider = sec`, and `external_id = companyfacts:<cik>:<date>`.
+
 ## Configuration contracts
 
 `config/symbols.yml`:
 
 - `symbols.<ticker>.company_name`
 - `symbols.<ticker>.aliases`: list of strings used for source tagging
+- `symbols.<ticker>.cik`: optional 10-digit SEC CIK used for SEC evidence
 
 `config/rss_feeds.yml`:
 
-- `feeds`: list of RSS feed URLs. Empty by default.
+- `feeds`: list of RSS feed entries. Empty by default.
+- Each feed may include `name`, `url`, `enabled`, and `category`.
 
 The daily pipeline fetches these URLs only when `--use-config-rss-feeds` is provided.
 

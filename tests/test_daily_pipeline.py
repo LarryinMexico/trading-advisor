@@ -80,6 +80,57 @@ def test_daily_report_pipeline_can_include_rss_text_evidence(tmp_path: Path) -> 
     assert '"relationship": "direct"' in json_text
 
 
+def test_daily_report_pipeline_can_include_sec_fixture_evidence(tmp_path: Path) -> None:
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        symbols_path=ROOT / "config/symbols.yml",
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        sec_submissions_dir=ROOT / "tests/fixtures/sec",
+        sec_companyfacts_dir=ROOT / "tests/fixtures/sec",
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-10",
+    )
+
+    json_text = result.json_path.read_text()
+    html = result.html_path.read_text()
+
+    assert "sec-msft-0000789019-26-000123" in json_text
+    assert "sec-msft-companyfacts-2026-03-31" in json_text
+    assert '"provider": "sec"' in json_text
+    assert "revenue $70.07B" in html
+    assert "Sources: fixture" in html
+    assert "sec" in html
+
+
+def test_daily_report_warns_when_sec_fixture_cik_is_missing(tmp_path: Path) -> None:
+    symbols_path = tmp_path / "symbols.yml"
+    symbols_path.write_text(
+        """
+symbols:
+  MSFT:
+    company_name: Microsoft
+    aliases:
+      - Microsoft
+"""
+    )
+
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        symbols_path=symbols_path,
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        sec_submissions_dir=ROOT / "tests/fixtures/sec",
+        sec_companyfacts_dir=ROOT / "tests/fixtures/sec",
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-10",
+    )
+
+    json_text = result.json_path.read_text()
+
+    assert "SEC CIK missing for MSFT" in json_text
+
+
 def test_daily_report_ignores_configured_rss_feeds_until_opted_in(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

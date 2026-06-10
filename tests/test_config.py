@@ -58,12 +58,37 @@ def test_symbol_config_loads_aliases_for_rss_tagging() -> None:
     assert symbols.aliases_by_symbol["CRWV"] == ("CoreWeave",)
     assert "Nebius Group" in symbols.aliases_by_symbol["NBIS"]
     assert "NVIDIA" in symbols.aliases_by_symbol["NVDA"]
+    assert symbols.cik_by_symbol["MSFT"] == "0000789019"
 
 
 def test_rss_feed_config_defaults_to_empty_list() -> None:
     feeds = load_rss_feed_config(ROOT / "config/rss_feeds.yml")
 
     assert feeds.feeds == []
+
+
+def test_rss_feed_config_supports_structured_feeds(tmp_path: Path) -> None:
+    path = tmp_path / "rss_feeds.yml"
+    path.write_text(
+        """
+feeds:
+  - name: sec-msft
+    url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=MSFT&output=atom
+    enabled: true
+    category: sec
+  - name: disabled-feed
+    url: https://example.test/feed.xml
+    enabled: false
+    category: news
+"""
+    )
+
+    feeds = load_rss_feed_config(path)
+
+    assert [feed.name for feed in feeds.feeds] == ["sec-msft", "disabled-feed"]
+    assert feeds.enabled_urls() == [
+        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=MSFT&output=atom"
+    ]
 
 
 def test_env_file_can_enable_live_llm_provider_guards(

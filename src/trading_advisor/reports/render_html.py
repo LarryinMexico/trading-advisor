@@ -22,6 +22,7 @@ def render_html(payload: dict[str, object]) -> str:
         f"<li>{escape(str(warning))}</li>" for warning in payload.get("warnings", [])
     )
     synthesis = _render_synthesis(payload.get("synthesis"))
+    source_summary = _render_source_summary(payload)
     title = escape(str(payload["report_type"]).title())
     report_date = escape(str(payload["report_date"]))
     return (
@@ -42,6 +43,7 @@ def render_html(payload: dict[str, object]) -> str:
         f"<tbody>{''.join(rows)}</tbody>\n"
         "</table>\n"
         "</div>\n"
+        f"{source_summary}"
         f"{synthesis}"
         f'<section class="panel"><h2>Warnings</h2><ul>{warnings}</ul></section>\n'
         "</main>\n"
@@ -68,6 +70,33 @@ def _render_synthesis(value: object) -> str:
         f"<ul>{risk_notes}</ul>\n"
         "</section>\n"
     )
+
+
+def _render_source_summary(payload: dict[str, object]) -> str:
+    providers: set[str] = set()
+    for row in payload.get("tickers", []):
+        if not isinstance(row, dict):
+            continue
+        for source in row.get("evidence_sources", []):
+            if isinstance(source, dict):
+                provider = str(source.get("provider", "")).strip()
+                if provider:
+                    providers.add(_provider_family(provider))
+    if not providers:
+        return ""
+    return (
+        '<section class="panel source-summary">'
+        f"<h2>Sources</h2><p>Sources: {escape(', '.join(sorted(providers)))}</p>"
+        "</section>\n"
+    )
+
+
+def _provider_family(provider: str) -> str:
+    if provider.startswith("rss:"):
+        return "rss"
+    if provider == "local-fixture":
+        return "fixture"
+    return provider
 
 
 def _render_list(value: object) -> str:

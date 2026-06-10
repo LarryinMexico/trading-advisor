@@ -153,10 +153,12 @@ def _freshness_score(item: SourceItem) -> float:
 def _quality_score(item: SourceItem) -> float:
     provider_scores = {
         "stooq": 12.0,
+        "sec": 14.0,
         "local-fixture": 4.0,
     }
     source_type_scores = {
         "filing": 10.0,
+        "fundamentals": 10.0,
         "market": 8.0,
         "news": 6.0,
         "research": 6.0,

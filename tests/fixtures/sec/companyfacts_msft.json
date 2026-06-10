@@ -1,0 +1,113 @@
+{
+  "cik": 789019,
+  "entityName": "MICROSOFT CORP",
+  "facts": {
+    "us-gaap": {
+      "RevenueFromContractWithCustomerExcludingAssessedTax": {
+        "label": "Revenue",
+        "units": {
+          "USD": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 70066000000
+            }
+          ]
+        }
+      },
+      "NetIncomeLoss": {
+        "label": "Net income",
+        "units": {
+          "USD": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 25500000000
+            }
+          ]
+        }
+      },
+      "EarningsPerShareDiluted": {
+        "label": "Diluted EPS",
+        "units": {
+          "USD/shares": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 3.31
+            }
+          ]
+        }
+      },
+      "CashAndCashEquivalentsAtCarryingValue": {
+        "label": "Cash",
+        "units": {
+          "USD": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 18000000000
+            }
+          ]
+        }
+      },
+      "LongTermDebt": {
+        "label": "Long-term debt",
+        "units": {
+          "USD": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 42000000000
+            }
+          ]
+        }
+      },
+      "NetCashProvidedByUsedInOperatingActivities": {
+        "label": "Operating cash flow",
+        "units": {
+          "USD": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 31000000000
+            }
+          ]
+        }
+      },
+      "PaymentsToAcquirePropertyPlantAndEquipment": {
+        "label": "Capital expenditure",
+        "units": {
+          "USD": [
+            {
+              "fy": 2026,
+              "fp": "Q3",
+              "form": "10-Q",
+              "filed": "2026-06-01",
+              "end": "2026-03-31",
+              "val": 14500000000
+            }
+          ]
+        }
+      }
+    }
+  }
+}

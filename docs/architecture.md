@@ -51,6 +51,11 @@ items are ticker-tagged against the configured watchlist and dropped when they d
 a configured symbol or known alias. Ticker aliases live in `config/symbols.yml`; persistent RSS
 feed URLs live in `config/rss_feeds.yml`.
 
+SEC EDGAR is the first keyless filings/fundamentals adapter. Tests use local SEC fixtures.
+Live SEC access requires explicit `--use-sec-live`, a configured `SEC_USER_AGENT`, and a positive
+`MAX_PROVIDER_REQUESTS_PER_RUN`. CIK values live in `config/symbols.yml`; they are not hardcoded
+in collector code.
+
 ## Retrieval strategy
 
 V0 uses SQLite + FTS5. Embeddings and vector databases are deferred until local retrieval is

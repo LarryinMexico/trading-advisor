@@ -1,41 +1,112 @@
 symbols:
+  SPY:
+    company_name: SPDR S&P 500 ETF Trust
+    cik: "0000884394"
+    aliases:
+      - SPDR S&P 500
+      - S&P 500 ETF
+  QQQ:
+    company_name: Invesco QQQ Trust
+    cik: "0001067839"
+    aliases:
+      - Invesco QQQ
+      - Nasdaq 100
+  TLT:
+    company_name: iShares 20+ Year Treasury Bond ETF
+    cik: "0001100663"
+    aliases:
+      - iShares 20+ Year Treasury
+      - Treasury Bond ETF
   NVDA:
     company_name: NVIDIA
+    cik: "0001045810"
     aliases:
       - NVIDIA
       - Nvidia
   CRWV:
     company_name: CoreWeave
+    cik: "0001769628"
     aliases:
       - CoreWeave
   NBIS:
     company_name: Nebius
+    cik: "0001513845"
     aliases:
       - Nebius
       - Nebius Group
   MSFT:
     company_name: Microsoft
+    cik: "0000789019"
     aliases:
       - Microsoft
   AAPL:
     company_name: Apple
+    cik: "0000320193"
     aliases:
       - Apple
   AMZN:
     company_name: Amazon
+    cik: "0001018724"
     aliases:
       - Amazon
   GOOGL:
     company_name: Alphabet
+    cik: "0001652044"
     aliases:
       - Google
       - Alphabet
   META:
     company_name: Meta Platforms
+    cik: "0001326801"
     aliases:
       - Meta
       - Facebook
   TSLA:
     company_name: Tesla
+    cik: "0001318605"
     aliases:
       - Tesla
+  AVGO:
+    company_name: Broadcom
+    cik: "0001730168"
+    aliases:
+      - Broadcom
+  AMD:
+    company_name: Advanced Micro Devices
+    cik: "0000002488"
+    aliases:
+      - Advanced Micro Devices
+  PLTR:
+    company_name: Palantir
+    cik: "0001321655"
+    aliases:
+      - Palantir
+  JPM:
+    company_name: JPMorgan Chase
+    cik: "0000019617"
+    aliases:
+      - JPMorgan
+      - JPMorgan Chase
+  XOM:
+    company_name: Exxon Mobil
+    cik: "0000034088"
+    aliases:
+      - Exxon
+      - Exxon Mobil
+  LLY:
+    company_name: Eli Lilly
+    cik: "0000059478"
+    aliases:
+      - Eli Lilly
+      - Lilly
+  COST:
+    company_name: Costco
+    cik: "0000909832"
+    aliases:
+      - Costco
+  MCD:
+    company_name: McDonald's
+    cik: "0000063908"
+    aliases:
+      - McDonald's
+      - McDonalds

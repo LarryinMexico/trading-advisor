@@ -21,3 +21,9 @@ data_providers:
     kind: xml_feed
     api_key_required: false
     live_enabled_by_default: false
+  sec:
+    kind: sec_edgar
+    base_url: https://data.sec.gov
+    api_key_required: false
+    user_agent_env: SEC_USER_AGENT
+    live_enabled_by_default: false

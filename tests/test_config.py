@@ -61,10 +61,14 @@ def test_symbol_config_loads_aliases_for_rss_tagging() -> None:
     assert symbols.cik_by_symbol["MSFT"] == "0000789019"
 
 
-def test_rss_feed_config_defaults_to_empty_list() -> None:
+def test_rss_feed_config_contains_vetted_opt_in_sources() -> None:
     feeds = load_rss_feed_config(ROOT / "config/rss_feeds.yml")
 
-    assert feeds.feeds == []
+    assert [feed.name for feed in feeds.feeds] == [
+        "federal-reserve-press",
+        "cnbc-markets",
+    ]
+    assert all(feed.enabled for feed in feeds.feeds)
 
 
 def test_rss_feed_config_supports_structured_feeds(tmp_path: Path) -> None:

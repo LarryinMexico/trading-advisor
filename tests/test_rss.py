@@ -70,3 +70,51 @@ def test_parse_rss_xml_uses_config_aliases_without_hardcoded_symbol_aliases() ->
 
     assert len(items) == 1
     assert items[0].symbols == ("NBIS",)
+
+
+def test_macro_rss_without_ticker_match_becomes_market_context() -> None:
+    items = parse_rss_xml(
+        feed_name="federal-reserve",
+        xml_text=(ROOT / "tests/fixtures/rss/fed_press.xml").read_text(),
+        watchlist=["SPY", "QQQ", "TLT", "MSFT"],
+        aliases_by_symbol={},
+        category="macro",
+        fetched_at="2026-06-25T08:00:00+08:00",
+    )
+
+    assert len(items) == 1
+    assert items[0].symbols == ("QQQ", "SPY", "TLT")
+    assert items[0].raw["category"] == "macro"
+
+
+def test_cnbc_rss_keeps_only_ticker_matched_items() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    items = parse_rss_xml(
+        feed_name="cnbc-markets",
+        xml_text=(ROOT / "tests/fixtures/rss/cnbc_markets.xml").read_text(),
+        watchlist=["NVDA", "CRWV", "MSFT"],
+        aliases_by_symbol=symbols.aliases_by_symbol,
+        category="news",
+        fetched_at="2026-06-25T08:00:00+08:00",
+    )
+
+    assert len(items) == 1
+    assert items[0].symbols == ("CRWV", "NVDA")
+
+
+def test_atom_feed_is_normalized_to_source_item() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    items = parse_rss_xml(
+        feed_name="sec-atom",
+        xml_text=(ROOT / "tests/fixtures/rss/sec_atom.xml").read_text(),
+        watchlist=["MSFT"],
+        aliases_by_symbol=symbols.aliases_by_symbol,
+        category="sec",
+        fetched_at="2026-06-25T08:00:00+08:00",
+    )
+
+    assert len(items) == 1
+    assert items[0].external_id == "urn:sec:accession:0000789019-26-000200"
+    assert items[0].url == "https://www.sec.gov/Archives/edgar/data/789019/filing.htm"
+    assert items[0].published_at == "2026-06-24T17:30:00Z"
+    assert items[0].symbols == ("MSFT",)

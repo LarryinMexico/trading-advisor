@@ -15,6 +15,8 @@ uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fi
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
 uv run python scripts/run_daily.py --use-llm --llm-provider groq --llm-model <model>
+uv run python -m trading_advisor.pipelines.weekly_report --report-date 2026-06-25
+uv run python scripts/run_weekly.py --use-llm --llm-provider groq --llm-model <model>
 ```
 
 ## Optional live data
@@ -65,6 +67,19 @@ uv run python -m trading_advisor.pipelines.daily_report --use-sec-live --sec-loo
 ```
 
 SEC fixture-backed tests can run without live network access.
+
+## Weekly report
+
+Run daily ingestion during the week to accumulate SQLite source items. Weekly generation reads
+the latest seven calendar days from SQLite and does not call live data providers:
+
+```bash
+uv run python scripts/run_weekly.py \
+  --report-date 2026-06-25 \
+  --use-llm \
+  --llm-provider groq \
+  --llm-model openai/gpt-oss-120b
+```
 
 ## Optional LLM synthesis
 

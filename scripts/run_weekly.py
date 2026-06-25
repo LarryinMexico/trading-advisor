@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+import argparse
+import webbrowser
+from pathlib import Path
+
+from trading_advisor.pipelines.weekly_report import run_weekly_report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the local weekly report workflow.")
+    parser.add_argument("--report-date", default=None)
+    parser.add_argument("--use-llm", action="store_true")
+    parser.add_argument("--llm-provider", default=None)
+    parser.add_argument("--llm-model", default=None)
+    parser.add_argument("--output-dir", type=Path, default=Path("output"))
+    parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
+    parser.add_argument("--open-html", action="store_true")
+    args = parser.parse_args()
+
+    result = run_weekly_report(
+        report_date=args.report_date,
+        use_llm=args.use_llm,
+        llm_provider=args.llm_provider,
+        llm_model=args.llm_model,
+        output_dir=args.output_dir,
+        db_path=args.db_path,
+    )
+    print(
+        build_weekly_command_summary(
+            json_path=Path(result.json_path),
+            html_path=Path(result.html_path),
+            synthesis_status=result.synthesis_status or "Synthesis provider=unknown",
+        )
+    )
+    if args.open_html:
+        webbrowser.open(Path(result.html_path).resolve().as_uri())
+
+
+def build_weekly_command_summary(
+    *,
+    json_path: Path,
+    html_path: Path,
+    synthesis_status: str,
+) -> str:
+    return "\n".join(
+        [
+            f"JSON: {json_path}",
+            f"HTML: {html_path}",
+            synthesis_status,
+        ]
+    )
+
+
+if __name__ == "__main__":
+    main()

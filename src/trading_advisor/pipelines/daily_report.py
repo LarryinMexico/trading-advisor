@@ -105,8 +105,20 @@ def run_daily_report(
                 aliases_by_symbol=symbols.aliases_by_symbol,
             )
         )
-    configured_rss_urls = rss_feeds.enabled_urls() if use_config_rss_feeds else []
-    for rss_url in [*configured_rss_urls, *(rss_urls or [])]:
+    configured_feeds = (
+        [feed for feed in rss_feeds.feeds if feed.enabled] if use_config_rss_feeds else []
+    )
+    for feed in configured_feeds:
+        items.extend(
+            _collect_rss_url_items(
+                feed.url,
+                watchlist.tickers,
+                symbols.aliases_by_symbol,
+                feed_name=feed.name,
+                category=feed.category,
+            )
+        )
+    for rss_url in rss_urls or []:
         items.extend(_collect_rss_url_items(rss_url, watchlist.tickers, symbols.aliases_by_symbol))
     if use_stooq_live:
         items.extend(_collect_stooq_live_items(watchlist.tickers))
@@ -239,12 +251,17 @@ def _collect_rss_url_items(
     url: str,
     watchlist: list[str],
     aliases_by_symbol: dict[str, tuple[str, ...]],
+    *,
+    feed_name: str | None = None,
+    category: str = "news",
 ) -> list[object]:
     try:
         return collect_rss_url_items(
             url,
             watchlist=watchlist,
             aliases_by_symbol=aliases_by_symbol,
+            feed_name=feed_name,
+            category=category,
         )
     except (OSError, TimeoutError, ValueError) as exc:
         print(f"Skipping RSS live data for {url}: {exc}")

@@ -1,0 +1,19 @@
+<rss version="2.0">
+  <channel>
+    <title>CNBC Markets</title>
+    <item>
+      <title>Nvidia and CoreWeave lead AI infrastructure shares higher</title>
+      <link>https://www.cnbc.com/2026/06/24/ai-infrastructure.html</link>
+      <guid>cnbc-ai-infrastructure</guid>
+      <pubDate>Wed, 24 Jun 2026 16:00:00 GMT</pubDate>
+      <description>NVIDIA demand and CoreWeave capacity remained in focus.</description>
+    </item>
+    <item>
+      <title>Unrelated entertainment story</title>
+      <link>https://www.cnbc.com/2026/06/24/unrelated.html</link>
+      <guid>cnbc-unrelated</guid>
+      <pubDate>Wed, 24 Jun 2026 15:00:00 GMT</pubDate>
+      <description>No configured watchlist company is mentioned.</description>
+    </item>
+  </channel>
+</rss>

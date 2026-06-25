@@ -1,7 +1,10 @@
-# Example only. Live RSS is never fetched unless --use-config-rss-feeds is passed.
-# feeds:
-#   - name: sec-msft
-#     url: https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=MSFT&output=atom
-#     enabled: false
-#     category: sec
-feeds: []
+# Enabled feeds are still fetched only when --use-config-rss-feeds is passed.
+feeds:
+  - name: federal-reserve-press
+    url: https://www.federalreserve.gov/feeds/press_all.xml
+    enabled: true
+    category: macro
+  - name: cnbc-markets
+    url: https://www.cnbc.com/id/10000664/device/rss/rss.html
+    enabled: true
+    category: news

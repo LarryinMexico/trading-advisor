@@ -131,6 +131,8 @@ def build_synthesis_prompt(payload: dict[str, object]) -> str:
             {
                 "symbol": row.get("symbol"),
                 "stance": row.get("stance"),
+                "previous_stance": row.get("previous_stance"),
+                "stance_change": row.get("stance_change"),
                 "confidence": row.get("confidence"),
                 "rationale": row.get("rationale"),
                 "evidence": row.get("evidence", [])[:3],

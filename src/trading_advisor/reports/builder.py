@@ -232,7 +232,7 @@ def _rationale_for(symbol: str, stance: str, evidence: list[str]) -> str:
 
 def _watchlist_warnings(missing_direct_symbols: list[str]) -> list[str]:
     warnings = [
-        "Fixture-driven V0 report; not based on live market data.",
+        "Evidence coverage depends on the source items stored for this report window.",
         "Research stance only; no trade execution, sizing, allocation, or broker actions.",
     ]
     if missing_direct_symbols:

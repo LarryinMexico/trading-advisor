@@ -1,0 +1,10 @@
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>SEC Company Filings</title>
+  <entry>
+    <title>MSFT 8-K filing</title>
+    <id>urn:sec:accession:0000789019-26-000200</id>
+    <updated>2026-06-24T17:30:00Z</updated>
+    <link rel="alternate" href="https://www.sec.gov/Archives/edgar/data/789019/filing.htm" />
+    <summary>Microsoft filed a current report with the SEC.</summary>
+  </entry>
+</feed>

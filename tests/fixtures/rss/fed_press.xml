@@ -1,0 +1,12 @@
+<rss version="2.0">
+  <channel>
+    <title>Federal Reserve Press Releases</title>
+    <item>
+      <title>Federal Reserve maintains the target range for the federal funds rate</title>
+      <link>https://www.federalreserve.gov/newsevents/pressreleases/monetary20260624a.htm</link>
+      <guid>fed-rate-20260624</guid>
+      <pubDate>Wed, 24 Jun 2026 18:00:00 GMT</pubDate>
+      <description>The Committee continues to monitor inflation and labor market conditions.</description>
+    </item>
+  </channel>
+</rss>

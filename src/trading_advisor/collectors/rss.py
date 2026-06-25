@@ -17,16 +17,23 @@ def parse_rss_xml(
     xml_text: str,
     watchlist: list[str],
     aliases_by_symbol: dict[str, tuple[str, ...]] | None = None,
+    category: str = "news",
     fetched_at: str | None = None,
 ) -> list[SourceItem]:
     root = ET.fromstring(xml_text)
     items: list[SourceItem] = []
-    for element in root.findall("./channel/item"):
-        item = _parse_item_element(
+    elements = root.findall("./channel/item")
+    is_atom = root.tag.endswith("feed")
+    if is_atom:
+        elements = root.findall("{http://www.w3.org/2005/Atom}entry")
+    for element in elements:
+        item = _parse_feed_element(
             feed_name,
             element,
             watchlist,
             aliases_by_symbol=aliases_by_symbol or {},
+            category=category,
+            is_atom=is_atom,
             fetched_at=fetched_at,
         )
         if item is not None:
@@ -39,6 +46,7 @@ def load_rss_xml_path_items(
     *,
     watchlist: list[str],
     aliases_by_symbol: dict[str, tuple[str, ...]] | None = None,
+    category: str = "news",
     fetched_at: str | None = None,
 ) -> list[SourceItem]:
     return parse_rss_xml(
@@ -46,6 +54,7 @@ def load_rss_xml_path_items(
         xml_text=path.read_text(),
         watchlist=watchlist,
         aliases_by_symbol=aliases_by_symbol,
+        category=category,
         fetched_at=fetched_at,
     )
 
@@ -55,34 +64,48 @@ def collect_rss_url_items(
     *,
     watchlist: list[str],
     aliases_by_symbol: dict[str, tuple[str, ...]] | None = None,
+    feed_name: str | None = None,
+    category: str = "news",
     timeout: float = 10.0,
 ) -> list[SourceItem]:
     request = Request(url, headers={"User-Agent": "trading-advisor/0.1 local research"})
     with urlopen(request, timeout=timeout) as response:
         xml_text = response.read().decode("utf-8")
     return parse_rss_xml(
-        feed_name=_feed_name_from_url(url),
+        feed_name=feed_name or _feed_name_from_url(url),
         xml_text=xml_text,
         watchlist=watchlist,
         aliases_by_symbol=aliases_by_symbol,
+        category=category,
     )
 
 
-def _parse_item_element(
+def _parse_feed_element(
     feed_name: str,
     element: ET.Element,
     watchlist: list[str],
     *,
     aliases_by_symbol: dict[str, tuple[str, ...]],
+    category: str,
+    is_atom: bool,
     fetched_at: str | None,
 ) -> SourceItem | None:
-    title = _text(element, "title")
-    description = _clean_text(_text(element, "description"))
-    link = _text(element, "link") or None
-    guid = _text(element, "guid") or _slug(title)
-    published_at = _parse_pub_date(_text(element, "pubDate"))
+    if is_atom:
+        title = _atom_text(element, "title")
+        description = _clean_text(_atom_text(element, "summary") or _atom_text(element, "content"))
+        link = _atom_link(element)
+        guid = _atom_text(element, "id") or _slug(title)
+        published_at = _atom_text(element, "updated") or _atom_text(element, "published")
+    else:
+        title = _text(element, "title")
+        description = _clean_text(_text(element, "description"))
+        link = _text(element, "link") or None
+        guid = _text(element, "guid") or _slug(title)
+        published_at = _parse_pub_date(_text(element, "pubDate"))
     text_for_symbols = f"{title} {description}"
     symbols = _tag_symbols(text_for_symbols, watchlist, aliases_by_symbol=aliases_by_symbol)
+    if not symbols and category == "macro":
+        symbols = {"SPY", "QQQ", "TLT"}.intersection(watchlist)
     if not symbols:
         return None
 
@@ -106,6 +129,8 @@ def _parse_item_element(
             "link": link,
             "published_at": published_at,
             "description": description,
+            "category": category,
+            "format": "atom" if is_atom else "rss",
         },
     )
 
@@ -148,6 +173,21 @@ def _text(element: ET.Element, child_name: str) -> str:
     if child is None or child.text is None:
         return ""
     return child.text.strip()
+
+
+def _atom_text(element: ET.Element, child_name: str) -> str:
+    child = element.find(f"{{http://www.w3.org/2005/Atom}}{child_name}")
+    if child is None or child.text is None:
+        return ""
+    return child.text.strip()
+
+
+def _atom_link(element: ET.Element) -> str | None:
+    links = element.findall("{http://www.w3.org/2005/Atom}link")
+    for link in links:
+        if link.attrib.get("rel", "alternate") == "alternate" and link.attrib.get("href"):
+            return link.attrib["href"]
+    return links[0].attrib.get("href") if links else None
 
 
 def _parse_pub_date(value: str) -> str | None:

@@ -65,6 +65,13 @@ The daily pipeline fetches these URLs only when `--use-config-rss-feeds` is prov
 - `coverage`: deterministic coverage metadata when fallback synthesis is used
 - `provider`: provider name, model, live API status, and fallback reason
 
+Weekly payloads also include:
+
+- `window_start`
+- `window_end`
+- `previous_stance`: prior weekly stance or null
+- `stance_change`: `new`, `unchanged`, `upgraded`, `downgraded`, or `changed`
+
 Each ticker row must include:
 
 - `symbol`

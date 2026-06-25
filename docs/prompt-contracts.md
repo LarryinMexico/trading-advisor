@@ -19,6 +19,8 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
   relevance unless the symbol or a known alias appears in the item text.
 - Ticker aliases are configuration, not model inference. Update `config/symbols.yml` when RSS
   tagging misses a known company or product name.
+- Weekly synthesis may discuss `previous_stance` and `stance_change`, but it must not modify the
+  deterministic comparison fields.
 
 ## Prohibited output
 

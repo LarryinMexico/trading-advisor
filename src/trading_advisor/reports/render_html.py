@@ -4,13 +4,22 @@ from html import escape
 
 
 def render_html(payload: dict[str, object]) -> str:
+    is_weekly = payload.get("report_type") == "weekly"
     rows = []
     for row in payload["tickers"]:
         stance = str(row["stance"])
+        comparison_cells = ""
+        if is_weekly:
+            comparison_cells = (
+                f"<td>{escape(str(row.get('previous_stance') or '-'))}</td>"
+                f'<td><span class="change change-{escape(str(row.get("stance_change", "new")))}">'
+                f"{escape(str(row.get('stance_change', 'new')))}</span></td>"
+            )
         rows.append(
             "<tr>"
             f'<td class="symbol">{escape(str(row["symbol"]))}</td>'
             f'<td><span class="stance stance-{escape(stance)}">{escape(stance)}</span></td>'
+            f"{comparison_cells}"
             f"<td>{escape(str(row['horizon']))}</td>"
             f'<td class="numeric">{float(row["confidence"]):.2f}</td>'
             f"<td>{escape(str(row['rationale']))}</td>"
@@ -25,6 +34,8 @@ def render_html(payload: dict[str, object]) -> str:
     source_summary = _render_source_summary(payload)
     title = escape(str(payload["report_type"]).title())
     report_date = escape(str(payload["report_date"]))
+    window = _render_window(payload)
+    comparison_headers = "<th>Previous</th><th>Change</th>" if is_weekly else ""
     return (
         "<!doctype html>\n"
         '<html lang="en">\n'
@@ -36,9 +47,11 @@ def render_html(payload: dict[str, object]) -> str:
         "<body>\n"
         '<main class="page">\n'
         f"<h1>{title} Report - {report_date}</h1>\n"
+        f"{window}"
         '<div class="table-wrap">\n'
         '<table class="watchlist-table">\n'
-        "<thead><tr><th>Symbol</th><th>Stance</th><th>Horizon</th><th>Confidence</th>"
+        f"<thead><tr><th>Symbol</th><th>Stance</th>{comparison_headers}"
+        "<th>Horizon</th><th>Confidence</th>"
         "<th>Rationale</th><th>Evidence</th><th>Risks</th></tr></thead>\n"
         f"<tbody>{''.join(rows)}</tbody>\n"
         "</table>\n"
@@ -50,6 +63,14 @@ def render_html(payload: dict[str, object]) -> str:
         "</body>\n"
         "</html>\n"
     )
+
+
+def _render_window(payload: dict[str, object]) -> str:
+    start = payload.get("window_start")
+    end = payload.get("window_end")
+    if not start or not end:
+        return ""
+    return f'<p class="window">Window: {escape(str(start))} to {escape(str(end))}</p>\n'
 
 
 def _render_synthesis(value: object) -> str:
@@ -221,6 +242,20 @@ h3 {
 .stance-hold { background: var(--hold); }
 .stance-sell { background: var(--sell); }
 .stance-watch { background: var(--watch); }
+.change {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.change-upgraded { color: var(--buy); }
+.change-downgraded { color: var(--sell); }
+.change-new, .change-changed { color: var(--watch); }
+.change-unchanged { color: var(--muted); }
+.window {
+  margin: -10px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
 .panel {
   margin-top: 18px;
   padding: 16px 18px;

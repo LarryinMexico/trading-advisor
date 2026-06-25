@@ -35,6 +35,8 @@ uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fi
 uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
 uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
 uv run python scripts/run_daily.py --use-llm --llm-provider groq --llm-model <model>
+uv run python -m trading_advisor.pipelines.weekly_report --report-date 2026-06-25
+uv run python scripts/run_weekly.py --use-llm --llm-provider groq --llm-model <model>
 uv run python scripts/check_rss_feeds.py
 uv run python scripts/check_groq_models.py
 uv run python scripts/report_status.py output/<date>-daily-report.json
@@ -81,6 +83,9 @@ RSS is the first keyless text evidence adapter:
 - Configured RSS feeds are not fetched by the default command.
 - RSS items are retained only when they mention configured watchlist tickers or known aliases.
   Aliases come from `config/symbols.yml`.
+- Federal Reserve macro items without ticker matches become SPY/QQQ/TLT market context.
+- The configured Fed and CNBC feeds are enabled, but still require
+  `--use-config-rss-feeds` before any network request.
 
 SEC EDGAR is the first keyless filings/fundamentals adapter:
 
@@ -88,6 +93,19 @@ SEC EDGAR is the first keyless filings/fundamentals adapter:
 - `SEC_USER_AGENT` must be set before live SEC access.
 - `MAX_PROVIDER_REQUESTS_PER_RUN` must be at least `2` before live SEC access.
 - `--sec-lookback-days` and `--sec-forms` control recent filing evidence.
+
+## Weekly Report
+
+Weekly reports read the most recent seven calendar days from SQLite and do not re-fetch live
+providers. Each ticker row includes `previous_stance` and `stance_change` compared with the
+previous weekly report.
+
+```bash
+uv run python scripts/run_weekly.py \
+  --use-llm \
+  --llm-provider groq \
+  --llm-model openai/gpt-oss-120b
+```
 
 ## Optional LLM Synthesis
 

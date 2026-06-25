@@ -55,6 +55,8 @@ def check_live_feeds(
                 feed.url,
                 watchlist=watchlist.tickers,
                 aliases_by_symbol=symbols.aliases_by_symbol,
+                feed_name=feed.name,
+                category=feed.category,
             )
         except (OSError, TimeoutError, ValueError) as exc:
             lines.append(f"- {feed.name}: failed {exc}")

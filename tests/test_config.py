@@ -19,6 +19,9 @@ def test_env_example_does_not_require_openai_keys() -> None:
     assert "OPENAI_PROJECT_ID" not in env_text
     assert "GROQ_API_KEY" in env_text
     assert "GEMINI_API_KEY" in env_text
+    assert "SMTP_USERNAME" in env_text
+    assert "SMTP_APP_PASSWORD" in env_text
+    assert "REPORT_EMAIL_TO" in env_text
 
 
 def test_agent_local_harness_paths_are_gitignored() -> None:

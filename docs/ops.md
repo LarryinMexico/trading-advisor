@@ -139,7 +139,70 @@ candidate. It does not print the API key.
 
 Do not commit `.env` or provider keys. OpenAI API keys are outside the project boundary.
 
-## Scheduling
+## Gmail email delivery
 
-Codex Automation is explicitly out of scope. The preferred Phase 6 delivery path is local manual
-execution through `scripts/run_daily.py`; GitHub Actions or local cron may be considered later.
+Gmail requires 2-Step Verification and an App Password. Add these values to `.env` for local
+testing:
+
+```env
+SMTP_USERNAME=your-account@gmail.com
+SMTP_APP_PASSWORD=your-16-character-app-password
+REPORT_EMAIL_TO=recipient@example.com
+REPORT_EMAIL_FROM=
+```
+
+`REPORT_EMAIL_FROM` is optional and defaults to `SMTP_USERNAME`.
+
+Send a local daily or weekly report:
+
+```bash
+uv run python scripts/run_daily.py \
+  --use-stooq-live \
+  --use-sec-live \
+  --use-config-rss-feeds \
+  --use-llm \
+  --llm-provider groq \
+  --llm-model openai/gpt-oss-120b \
+  --send-email
+
+uv run python scripts/run_weekly.py \
+  --use-llm \
+  --llm-provider groq \
+  --llm-model openai/gpt-oss-120b \
+  --send-email
+```
+
+The email readiness gate rejects fallback synthesis, incomplete watchlists, fixture-only daily
+reports, empty weekly reports, and invalid weekly windows.
+
+## GitHub Actions scheduling
+
+`.github/workflows/scheduled-reports.yml` provides:
+
+- Monday-Friday 08:00 Asia/Taipei daily reports.
+- Saturday 09:00 Asia/Taipei weekly reports.
+- Manual `workflow_dispatch` for either report type.
+- SQLite state retention for 30 days.
+- JSON/HTML report artifact retention for 14 days.
+
+Add private repository secrets:
+
+```bash
+gh secret set GROQ_API_KEY --body "$GROQ_API_KEY"
+gh secret set SEC_USER_AGENT --body "$SEC_USER_AGENT"
+gh secret set SMTP_USERNAME --body "$SMTP_USERNAME"
+gh secret set SMTP_APP_PASSWORD --body "$SMTP_APP_PASSWORD"
+gh secret set REPORT_EMAIL_TO --body "$REPORT_EMAIL_TO"
+```
+
+Run and monitor a manual test:
+
+```bash
+gh workflow run scheduled-reports.yml -f report_type=daily
+gh run watch
+```
+
+The workflow uploads SQLite and report artifacts before sending email. If readiness or SMTP
+delivery fails, the workflow is marked failed while the generated artifacts remain available.
+
+Codex Automation remains explicitly out of scope.

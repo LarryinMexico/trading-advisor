@@ -107,6 +107,20 @@ uv run python scripts/run_weekly.py \
   --llm-model openai/gpt-oss-120b
 ```
 
+## Email And Scheduling
+
+Daily and weekly reports can be sent through Gmail SMTP with the HTML report as the message body
+and the JSON report as an attachment. Email delivery requires a live Groq synthesis and a ready
+report; fallback reports are not sent.
+
+GitHub Actions runs:
+
+- Daily: Monday-Friday at 08:00 Asia/Taipei.
+- Weekly: Saturday at 09:00 Asia/Taipei.
+
+The workflow stores SQLite state in private workflow artifacts rather than committing databases
+or generated reports to Git.
+
 ## Optional LLM Synthesis
 
 External LLM synthesis is opt-in and guarded by `config/providers.yml`:

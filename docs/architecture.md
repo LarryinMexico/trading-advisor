@@ -66,6 +66,16 @@ The weekly pipeline reads source items already accumulated in SQLite for the rep
 preceding six calendar days. It does not call external providers. It compares each ticker stance
 with the latest earlier weekly report stored in SQLite, then renders JSON and HTML.
 
+## Delivery flow
+
+Email delivery validates the generated report before opening an SMTP connection. A report must
+contain a complete watchlist, live Groq synthesis without fallback, and sufficient source
+evidence. Gmail SMTP sends the HTML report as the message body and attaches the JSON payload.
+
+The scheduled GitHub Actions workflow restores SQLite from the newest available state artifact,
+generates a report, uploads state/report artifacts, and only then attempts email delivery.
+Generated databases and reports never enter Git history.
+
 ## Retrieval strategy
 
 V0 uses SQLite + FTS5. Embeddings and vector databases are deferred until local retrieval is

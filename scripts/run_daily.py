@@ -4,7 +4,9 @@ import argparse
 import webbrowser
 from pathlib import Path
 
+from trading_advisor.delivery.service import deliver_generated_report
 from trading_advisor.pipelines.daily_report import run_daily_report
+from trading_advisor.settings import load_watchlist
 
 
 def main() -> None:
@@ -19,6 +21,9 @@ def main() -> None:
     parser.add_argument("--sec-forms", default="10-K,10-Q,8-K")
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
+    parser.add_argument("--report-date", default=None)
+    parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
+    parser.add_argument("--send-email", action="store_true")
     parser.add_argument("--open-html", action="store_true")
     args = parser.parse_args()
 
@@ -33,6 +38,7 @@ def main() -> None:
         sec_forms=_parse_forms(args.sec_forms),
         output_dir=args.output_dir,
         db_path=args.db_path,
+        report_date=args.report_date,
     )
     print(
         build_daily_command_summary(
@@ -41,6 +47,14 @@ def main() -> None:
             synthesis_status=result.synthesis_status or "Synthesis provider=unknown",
         )
     )
+    if args.send_email:
+        deliver_generated_report(
+            report_type="daily",
+            json_path=Path(result.json_path),
+            html_path=Path(result.html_path),
+            expected_watchlist=load_watchlist(args.watchlist_path).tickers,
+        )
+        print("Email sent.")
     if args.open_html:
         webbrowser.open(Path(result.html_path).resolve().as_uri())
 

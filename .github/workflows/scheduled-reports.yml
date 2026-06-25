@@ -1,0 +1,167 @@
+name: scheduled-reports
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_type:
+        description: Report type to generate
+        required: true
+        type: choice
+        options:
+          - daily
+          - weekly
+  schedule:
+    - cron: "0 8 * * 1-5"
+      timezone: "Asia/Taipei"
+    - cron: "0 9 * * 6"
+      timezone: "Asia/Taipei"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: scheduled-reports
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+      REPORT_EMAIL_TO: ${{ secrets.REPORT_EMAIL_TO }}
+      ALLOW_LIVE_API: "true"
+      MAX_LLM_REQUESTS_PER_RUN: "1"
+      MAX_PROVIDER_REQUESTS_PER_RUN: "40"
+      LLM_MODEL_REPORT: openai/gpt-oss-120b
+      TZ: Asia/Taipei
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v8
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Resolve report type and date
+        id: report
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            report_type="${{ inputs.report_type }}"
+          elif [[ "${{ github.event.schedule }}" == "0 9 * * 6" ]]; then
+            report_type="weekly"
+          else
+            report_type="daily"
+          fi
+          report_date="$(TZ=Asia/Taipei date +%F)"
+          echo "report_type=${report_type}" >> "${GITHUB_OUTPUT}"
+          echo "report_date=${report_date}" >> "${GITHUB_OUTPUT}"
+
+      - name: Restore SQLite state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p data /tmp/trading-advisor-state
+          restored="false"
+          while read -r run_id; do
+            if [[ -z "${run_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+              continue
+            fi
+            artifact_id="$(
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
+                --jq '.artifacts[] | select(.name == "trading-advisor-state" and (.expired | not)) | .id' \
+                | head -n 1
+            )"
+            if [[ -z "${artifact_id}" ]]; then
+              continue
+            fi
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" \
+              > /tmp/trading-advisor-state.zip; then
+              unzip -o /tmp/trading-advisor-state.zip -d /tmp/trading-advisor-state
+              state_path="$(
+                find /tmp/trading-advisor-state -type f -name app.db -print -quit
+              )"
+              if [[ -n "${state_path}" ]]; then
+                cp "${state_path}" data/app.db
+                restored="true"
+                echo "Restored SQLite state from run ${run_id}."
+                break
+              fi
+            fi
+          done < <(
+            gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/scheduled-reports.yml/runs?per_page=100" \
+              --jq '.workflow_runs[].id'
+          )
+          if [[ "${restored}" != "true" ]]; then
+            echo "No prior SQLite state artifact found; starting with a new database."
+          fi
+
+      - name: Generate report
+        shell: bash
+        run: |
+          set -euo pipefail
+          report_type="${{ steps.report.outputs.report_type }}"
+          report_date="${{ steps.report.outputs.report_date }}"
+          if [[ "${report_type}" == "daily" ]]; then
+            uv run python scripts/run_daily.py \
+              --report-date "${report_date}" \
+              --use-stooq-live \
+              --use-sec-live \
+              --use-config-rss-feeds \
+              --use-llm \
+              --llm-provider groq \
+              --llm-model openai/gpt-oss-120b
+          else
+            uv run python scripts/run_weekly.py \
+              --report-date "${report_date}" \
+              --use-llm \
+              --llm-provider groq \
+              --llm-model openai/gpt-oss-120b
+          fi
+
+      - name: Upload SQLite state
+        if: ${{ always() && hashFiles('data/app.db') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: trading-advisor-state
+          path: data/app.db
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload report artifact
+        if: ${{ always() && hashFiles('output/**') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.report.outputs.report_type }}-report-${{ steps.report.outputs.report_date }}
+          path: |
+            output/${{ steps.report.outputs.report_date }}-${{ steps.report.outputs.report_type }}-report.json
+            output/${{ steps.report.outputs.report_date }}-${{ steps.report.outputs.report_type }}-report.html
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Send report email
+        shell: bash
+        run: |
+          report_type="${{ steps.report.outputs.report_type }}"
+          report_date="${{ steps.report.outputs.report_date }}"
+          uv run python scripts/send_report_email.py \
+            --report-type "${report_type}" \
+            --json-path "output/${report_date}-${report_type}-report.json" \
+            --html-path "output/${report_date}-${report_type}-report.html"

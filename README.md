@@ -72,6 +72,8 @@ V0 starts offline and fixture-driven. The first keyless live-data adapter is Sto
 
 - `--stooq-csv-dir <dir>` loads local Stooq-style CSV files for deterministic testing.
 - `--use-stooq-live` opts into live Stooq CSV downloads.
+- When Stooq is blocked by browser verification, the live pipeline attempts a no-key Yahoo chart
+  fallback for the same market-data slot.
 - Live Stooq access is disabled unless the command flag is provided.
 
 RSS is the first keyless text evidence adapter:
@@ -109,9 +111,9 @@ uv run python scripts/run_weekly.py \
 
 ## Email And Scheduling
 
-Daily and weekly reports can be sent through Gmail SMTP with the HTML report as the message body
-and the JSON report as an attachment. Email delivery requires a live Groq synthesis and a ready
-report; fallback reports are not sent.
+Daily and weekly reports can be sent through Gmail SMTP with a concise HTML digest as the message
+body. The full HTML report and JSON report are attached. Email delivery requires a live Groq
+synthesis and a ready report; fallback reports are not sent.
 
 GitHub Actions runs:
 

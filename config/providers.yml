@@ -17,6 +17,11 @@ data_providers:
     base_url: https://stooq.com/q/d/l/
     api_key_required: false
     live_enabled_by_default: false
+  yahoo:
+    kind: chart_json
+    base_url: https://query1.finance.yahoo.com/v8/finance/chart
+    api_key_required: false
+    live_enabled_by_default: false
   rss:
     kind: xml_feed
     api_key_required: false

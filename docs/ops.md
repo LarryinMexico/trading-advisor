@@ -153,6 +153,9 @@ REPORT_EMAIL_FROM=
 
 `REPORT_EMAIL_FROM` is optional and defaults to `SMTP_USERNAME`.
 
+Email body is a concise HTML digest. The full HTML report and JSON payload are attached for
+long-form evidence review.
+
 Send a local daily or weekly report:
 
 ```bash

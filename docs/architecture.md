@@ -42,7 +42,9 @@ pipeline attaches a local deterministic fallback synthesis and still writes the 
 
 Stooq daily CSV is the first keyless market-data adapter. It normalizes daily OHLCV CSV rows
 into `SourceItem` market evidence. Tests use local CSV fixtures, while live downloads require
-an explicit `--use-stooq-live` flag.
+an explicit `--use-stooq-live` flag. When Stooq returns a browser-verification or otherwise
+unparseable response, the daily pipeline attempts a no-key Yahoo chart fallback for the same
+market-data slot.
 
 RSS XML is the first keyless text evidence adapter. Tests use local RSS fixtures, while live
 downloads require explicit `--rss-url` arguments or `--use-config-rss-feeds` for URLs stored
@@ -70,7 +72,8 @@ with the latest earlier weekly report stored in SQLite, then renders JSON and HT
 
 Email delivery validates the generated report before opening an SMTP connection. A report must
 contain a complete watchlist, live Groq synthesis without fallback, and sufficient source
-evidence. Gmail SMTP sends the HTML report as the message body and attaches the JSON payload.
+evidence. Gmail SMTP sends a concise HTML digest as the message body and attaches the full HTML
+report plus the JSON payload.
 
 The scheduled GitHub Actions workflow restores SQLite from the newest available state artifact,
 generates a report, uploads state/report artifacts, and only then attempts email delivery.

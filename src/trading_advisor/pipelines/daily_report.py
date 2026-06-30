@@ -13,6 +13,7 @@ from trading_advisor.collectors.sec import (
     load_sec_fixture_dir_items,
 )
 from trading_advisor.collectors.stooq import collect_stooq_daily_item, load_stooq_csv_dir_items
+from trading_advisor.collectors.yahoo import collect_yahoo_daily_item
 from trading_advisor.db import (
     connect_database,
     initialize_database,
@@ -244,6 +245,11 @@ def _collect_stooq_live_items(watchlist: list[str]) -> list[object]:
             items.append(collect_stooq_daily_item(symbol))
         except (OSError, TimeoutError, ValueError) as exc:
             print(f"Skipping Stooq live data for {symbol}: {exc}")
+            try:
+                items.append(collect_yahoo_daily_item(symbol))
+                print(f"Using Yahoo market data fallback for {symbol}.")
+            except (OSError, TimeoutError, ValueError) as fallback_exc:
+                print(f"Skipping Yahoo market data fallback for {symbol}: {fallback_exc}")
     return items
 
 

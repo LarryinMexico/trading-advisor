@@ -18,6 +18,9 @@ This document is the source of truth for V0 data contracts.
 Stooq daily CSV rows are normalized as `source_type = market`, `provider = stooq`, and
 `external_id = <ticker>.us`.
 
+Yahoo chart fallback rows are normalized as `source_type = market`, `provider = yahoo`, and
+`external_id = <ticker>`.
+
 RSS XML items are normalized as `source_type = news`, `provider = rss:<feed_name>`, and
 `external_id = <guid or title slug>`. RSS items with no configured ticker match are dropped.
 Ticker aliases used for RSS matching are configured in `config/symbols.yml`.

@@ -18,16 +18,17 @@ from trading_advisor.delivery.readiness import ReportReadinessError
 from trading_advisor.delivery.service import deliver_generated_report
 
 
-def test_build_daily_email_uses_html_body_and_json_attachment(tmp_path: Path) -> None:
+def test_build_daily_email_uses_digest_body_and_report_attachments(tmp_path: Path) -> None:
     html_path = tmp_path / "2026-06-25-daily-report.html"
     json_path = tmp_path / "2026-06-25-daily-report.json"
-    html_path.write_text("<html><body><h1>Daily report</h1></body></html>")
+    html_path.write_text("<html><body><h1>Full daily report</h1></body></html>")
     json_path.write_text(json.dumps({"report_type": "daily", "report_date": "2026-06-25"}))
 
     message = build_report_email(
         report_type="daily",
         report_date="2026-06-25",
         html_path=html_path,
+        body_html_text="<html><body><h1>Concise digest</h1></body></html>",
         json_path=json_path,
         settings=_settings(),
     )
@@ -36,12 +37,15 @@ def test_build_daily_email_uses_html_body_and_json_attachment(tmp_path: Path) ->
     assert message["From"] == "sender@example.com"
     assert message["To"] == "recipient@example.com"
     html_parts = [part for part in message.walk() if part.get_content_type() == "text/html"]
-    assert len(html_parts) == 1
-    assert "Daily report" in html_parts[0].get_content()
+    assert len(html_parts) == 2
+    assert "Concise digest" in html_parts[0].get_content()
     attachments = list(message.iter_attachments())
-    assert len(attachments) == 1
-    assert attachments[0].get_content_type() == "application/json"
-    assert attachments[0].get_filename() == "2026-06-25-daily-report.json"
+    assert len(attachments) == 2
+    assert attachments[0].get_content_type() == "text/html"
+    assert attachments[0].get_filename() == "2026-06-25-daily-report.html"
+    assert "Full daily report" in attachments[0].get_content()
+    assert attachments[1].get_content_type() == "application/json"
+    assert attachments[1].get_filename() == "2026-06-25-daily-report.json"
 
 
 def test_build_weekly_email_subject() -> None:
@@ -49,6 +53,7 @@ def test_build_weekly_email_subject() -> None:
         report_type="weekly",
         report_date="2026-06-25",
         html_text="<html><body>Weekly</body></html>",
+        html_filename="2026-06-25-weekly-report.html",
         json_bytes=b'{"report_type":"weekly"}',
         json_filename="2026-06-25-weekly-report.json",
         settings=_settings(),

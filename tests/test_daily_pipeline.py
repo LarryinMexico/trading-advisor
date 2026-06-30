@@ -60,6 +60,38 @@ def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) ->
     assert '"relevance_score"' in json_text
 
 
+def test_daily_report_uses_yahoo_market_fallback_when_stooq_live_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    yahoo_json = (ROOT / "tests/fixtures/yahoo/spy_chart.json").read_text()
+
+    def fail_stooq(symbol: str) -> SourceItem:
+        raise ValueError(f"Stooq CSV for {symbol} does not contain price rows")
+
+    def fake_yahoo(symbol: str) -> SourceItem:
+        from trading_advisor.collectors.yahoo import parse_yahoo_chart_json
+
+        return parse_yahoo_chart_json(symbol, yahoo_json, fetched_at="2026-06-09T22:00:00+08:00")
+
+    monkeypatch.setattr(daily_report, "collect_stooq_daily_item", fail_stooq)
+    monkeypatch.setattr(daily_report, "collect_yahoo_daily_item", fake_yahoo)
+
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        fixture_path=ROOT / "tests/fixtures/sample_report/source_items.json",
+        use_stooq_live=True,
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-09",
+    )
+
+    json_text = result.json_path.read_text()
+
+    assert "yahoo-spy-2026-06-09" in json_text
+    assert '"provider": "yahoo"' in json_text
+
+
 def test_daily_report_pipeline_can_include_rss_text_evidence(tmp_path: Path) -> None:
     result = run_daily_report(
         watchlist_path=ROOT / "config/watchlist.yml",

@@ -1,0 +1,25 @@
+{
+  "chart": {
+    "result": [
+      {
+        "meta": {
+          "symbol": "SPY",
+          "currency": "USD"
+        },
+        "timestamp": [1780876800, 1780963200],
+        "indicators": {
+          "quote": [
+            {
+              "open": [530.0, 535.0],
+              "high": [536.0, 542.0],
+              "low": [528.0, 534.0],
+              "close": [534.0, 540.0],
+              "volume": [58000000, 61000000]
+            }
+          ]
+        }
+      }
+    ],
+    "error": null
+  }
+}

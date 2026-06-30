@@ -122,9 +122,11 @@ def _build_ticker_row(symbol: str, items: list[SourceItem]) -> dict[str, object]
             "stance": "watch",
             "horizon": "swing",
             "confidence": 0.0,
-            "rationale": f"{symbol} is marked watch because no fixture evidence is available.",
-            "evidence": [f"No fixture evidence found for {symbol}."],
-            "risks": ["No current source evidence is available in the local fixture set."],
+            "rationale": (
+                f"{symbol} is marked watch because no direct source evidence is available."
+            ),
+            "evidence": [f"No direct source evidence found for {symbol}."],
+            "risks": ["No current source evidence is available for this ticker."],
             "source_ids": ["missing-fixture-evidence"],
             "evidence_sources": [],
         }
@@ -221,13 +223,13 @@ def _risks_for_text(text: str) -> list[str]:
     if "weakened" in text or "revised lower" in text:
         risks.append("Demand revisions may continue if source data deteriorates.")
     if not risks:
-        risks.append("Fixture data is limited and should be replaced with live evidence.")
+        risks.append("Evidence is limited; validate the stance with fresh source data.")
     return risks
 
 
 def _rationale_for(symbol: str, stance: str, evidence: list[str]) -> str:
     first_evidence = evidence[0] if evidence else "No evidence available."
-    return f"{symbol} is marked {stance} based on fixture evidence: {first_evidence}"
+    return f"{symbol} is marked {stance} based on direct evidence: {first_evidence}"
 
 
 def _watchlist_warnings(missing_direct_symbols: list[str]) -> list[str]:

@@ -11,6 +11,7 @@ from trading_advisor.delivery.email import (
     send_report_email,
 )
 from trading_advisor.delivery.readiness import validate_report_for_email
+from trading_advisor.reports.render_email_summary import render_email_summary
 
 
 def deliver_generated_report(
@@ -34,6 +35,7 @@ def deliver_generated_report(
         report_type=report_type,
         report_date=report_date,
         html_path=html_path,
+        body_html_text=render_email_summary(payload),
         json_path=json_path,
         settings=resolved_settings,
     )

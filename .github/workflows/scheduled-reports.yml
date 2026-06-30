@@ -79,6 +79,19 @@ jobs:
           set -euo pipefail
           mkdir -p data /tmp/trading-advisor-state
           restored="false"
+          runs="$(
+            gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/scheduled-reports.yml/runs?per_page=100" \
+              --jq '.workflow_runs[].id' \
+              2>/tmp/trading-advisor-state/gh-runs-error.log || true
+          )"
+          if [[ -z "${runs}" ]]; then
+            echo "::warning::No prior workflow runs could be listed; starting with a new database."
+            if [[ -s /tmp/trading-advisor-state/gh-runs-error.log ]]; then
+              cat /tmp/trading-advisor-state/gh-runs-error.log
+            fi
+            exit 0
+          fi
           while read -r run_id; do
             if [[ -z "${run_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
               continue
@@ -86,7 +99,7 @@ jobs:
             artifact_id="$(
               gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
                 --jq '.artifacts[] | select(.name == "trading-advisor-state" and (.expired | not)) | .id' \
-                | head -n 1
+                2>/tmp/trading-advisor-state/gh-artifacts-error.log | head -n 1 || true
             )"
             if [[ -z "${artifact_id}" ]]; then
               continue
@@ -104,11 +117,7 @@ jobs:
                 break
               fi
             fi
-          done < <(
-            gh api --paginate \
-              "repos/${GITHUB_REPOSITORY}/actions/workflows/scheduled-reports.yml/runs?per_page=100" \
-              --jq '.workflow_runs[].id'
-          )
+          done <<< "${runs}"
           if [[ "${restored}" != "true" ]]; then
             echo "No prior SQLite state artifact found; starting with a new database."
           fi
@@ -136,6 +145,24 @@ jobs:
               --llm-model openai/gpt-oss-120b
           fi
 
+      - name: Check report artifact files
+        if: ${{ always() }}
+        id: report_files
+        shell: bash
+        run: |
+          report_type="${{ steps.report.outputs.report_type }}"
+          report_date="${{ steps.report.outputs.report_date }}"
+          json_path="output/${report_date}-${report_type}-report.json"
+          html_path="output/${report_date}-${report_type}-report.html"
+          echo "json_path=${json_path}" >> "${GITHUB_OUTPUT}"
+          echo "html_path=${html_path}" >> "${GITHUB_OUTPUT}"
+          if [[ -f "${json_path}" && -f "${html_path}" ]]; then
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::Report files were not generated: ${json_path}, ${html_path}"
+          fi
+
       - name: Upload SQLite state
         if: ${{ always() && hashFiles('data/app.db') != '' }}
         uses: actions/upload-artifact@v7
@@ -146,13 +173,13 @@ jobs:
           retention-days: 30
 
       - name: Upload report artifact
-        if: ${{ always() && hashFiles('output/**') != '' }}
+        if: ${{ always() && steps.report_files.outputs.exists == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.report.outputs.report_type }}-report-${{ steps.report.outputs.report_date }}
           path: |
-            output/${{ steps.report.outputs.report_date }}-${{ steps.report.outputs.report_type }}-report.json
-            output/${{ steps.report.outputs.report_date }}-${{ steps.report.outputs.report_type }}-report.html
+            ${{ steps.report_files.outputs.json_path }}
+            ${{ steps.report_files.outputs.html_path }}
           if-no-files-found: error
           retention-days: 14
 

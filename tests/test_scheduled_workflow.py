@@ -31,11 +31,18 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     text = WORKFLOW_PATH.read_text()
 
     assert "trading-advisor-state" in text
+    assert "No prior workflow runs could be listed" in text
+    assert "No prior SQLite state artifact found" in text
     assert "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b" in text
     assert "actions/upload-artifact@v7" in text
     assert "retention-days: 30" in text
     assert "retention-days: 14" in text
+    assert "steps.report_files.outputs.exists == 'true'" in text
+    assert "Report files were not generated" in text
     assert "scripts/send_report_email.py" in text
+    assert text.index("name: Check report artifact files") < text.index(
+        "name: Upload report artifact"
+    )
     assert text.index("name: Upload SQLite state") < text.index("name: Send report email")
     assert text.index("name: Upload report artifact") < text.index("name: Send report email")
     assert "actions: read" in text

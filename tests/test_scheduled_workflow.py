@@ -31,6 +31,7 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     text = WORKFLOW_PATH.read_text()
 
     assert "trading-advisor-state" in text
+    assert "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b" in text
     assert "actions/upload-artifact@v7" in text
     assert "retention-days: 30" in text
     assert "retention-days: 14" in text

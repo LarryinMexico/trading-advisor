@@ -131,6 +131,7 @@ def collect_sec_live_items(
             forms=forms,
             lookback_days=lookback_days,
             as_of_date=as_of_date or date.today().isoformat(),
+            fetched_at=None,
         ),
         *_parse_companyfacts(
             symbol=symbol,

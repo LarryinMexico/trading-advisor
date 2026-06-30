@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -57,3 +58,42 @@ def test_collect_sec_live_items_respects_request_guard(monkeypatch: pytest.Monke
 
     with pytest.raises(SecConfigError, match="MAX_PROVIDER_REQUESTS_PER_RUN"):
         collect_sec_live_items(symbol="MSFT", cik="789019")
+
+
+def test_collect_sec_live_items_normalizes_mocked_live_payloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submissions = ROOT / "tests/fixtures/sec/submissions_msft.json"
+    companyfacts = ROOT / "tests/fixtures/sec/companyfacts_msft.json"
+
+    payloads = [submissions, companyfacts]
+
+    def fake_request_json(
+        url: str,
+        *,
+        user_agent: str,
+        timeout: float,
+    ) -> dict[str, object]:
+        assert "trading-advisor" in user_agent
+        assert timeout > 0
+        assert url.startswith("https://data.sec.gov/")
+        return json.loads(payloads.pop(0).read_text())
+
+    monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor test@example.com")
+    monkeypatch.setenv("MAX_PROVIDER_REQUESTS_PER_RUN", "2")
+    monkeypatch.setattr("trading_advisor.collectors.sec._request_json", fake_request_json)
+
+    items = collect_sec_live_items(
+        symbol="MSFT",
+        cik="789019",
+        forms=("10-Q", "8-K"),
+        lookback_days=90,
+        as_of_date="2026-06-10",
+    )
+
+    assert [item.id for item in items] == [
+        "sec-msft-0000789019-26-000123",
+        "sec-msft-0000789019-26-000099",
+        "sec-msft-companyfacts-2026-03-31",
+    ]
+    assert not payloads

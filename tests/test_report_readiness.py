@@ -115,6 +115,63 @@ def test_weekly_with_warnings_and_data_is_ready(tmp_path: Path) -> None:
     assert validated["warnings"] == ["One source failed."]
 
 
+def test_evidence_first_daily_requires_complete_fresh_market_data(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["tickers"][0]["market_metrics"] = {}
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="行情"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
+def test_live_daily_cannot_fall_back_to_legacy_report_contract(tmp_path: Path) -> None:
+    payload = _payload(report_type="daily", evidence_provider="sec")
+    payload["live_data_required"] = True
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="evidence-first"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
+def test_evidence_first_daily_rejects_unknown_llm_source_id(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["investment_synthesis"]["market_view"]["source_ids"] = ["invented"]
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="source ID"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
+def test_evidence_first_daily_rejects_fixture_and_portfolio_persistence(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["source_catalog"][0]["provider"] = "local-fixture"
+    payload["portfolio"] = {"quantity": 10, "average_cost": 100}
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="fixture|持股"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
 def _payload(*, report_type: str, evidence_provider: str) -> dict[str, object]:
     return {
         "report_type": report_type,
@@ -131,6 +188,70 @@ def _payload(*, report_type: str, evidence_provider: str) -> dict[str, object]:
         "tickers": [
             _ticker("MSFT", evidence_provider),
             _ticker("NVDA", evidence_provider),
+        ],
+    }
+
+
+def _evidence_payload() -> dict[str, object]:
+    source = {
+        "id": "market-msft",
+        "provider": "twelve-data",
+        "source_type": "market",
+        "title": "Market data",
+        "url": "https://example.com/market",
+    }
+    synthesis = {
+        "market_view": {
+            "regime": "risk-on",
+            "summary": "市場趨勢改善。",
+            "source_ids": ["market-msft"],
+        },
+        "market_drivers": [],
+        "watchlist_view": {
+            "summary": "觀察清單動能改善。",
+            "risk_level": "medium",
+            "source_ids": ["market-msft"],
+        },
+        "focus_tickers": [],
+        "quant_ai_disagreements": [],
+        "catalysts": [],
+        "risk_summary": [],
+        "provider": {
+            "name": "groq",
+            "model": "openai/gpt-oss-120b",
+            "live_api_enabled": True,
+            "fallback_reason": None,
+        },
+    }
+    core = ["SPY", "QQQ", "IWM", "RSP", "TLT", "HYG", "LQD", "GLD", "USO", "UUP"]
+    return {
+        "report_type": "daily",
+        "report_date": "2026-06-25",
+        "provider": {"name": "evidence-first"},
+        "market_overview": {
+            "regime": "risk-on",
+            "benchmarks": {
+                symbol: {"latest_date": "2026-06-24", "return_1d_pct": 1.0} for symbol in core
+            },
+            "macro": {
+                series: {"value": 4.0, "change": 0.1, "date": "2026-06-24"}
+                for series in ["DGS2", "DGS10", "T10Y2Y", "VIXCLS"]
+            },
+        },
+        "source_catalog": [source],
+        "investment_synthesis": synthesis,
+        "synthesis": synthesis,
+        "tickers": [
+            {
+                "symbol": symbol,
+                "stance": "watch",
+                "market_metrics": {
+                    "latest_date": "2026-06-24",
+                    "return_1d_pct": 1.0,
+                },
+                "evidence_sources": [{"source_id": "market-msft", "provider": "twelve-data"}],
+            }
+            for symbol in ["MSFT", "NVDA"]
         ],
     }
 

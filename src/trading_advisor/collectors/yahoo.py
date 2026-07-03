@@ -6,14 +6,39 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from trading_advisor.models import SourceItem
+from trading_advisor.models import MarketBar, SourceItem
 
 YAHOO_CHART_BASE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 
 
 def build_yahoo_chart_url(symbol: str) -> str:
     normalized = quote(symbol.strip().upper())
-    return f"{YAHOO_CHART_BASE_URL}/{normalized}?range=5d&interval=1d"
+    return f"{YAHOO_CHART_BASE_URL}/{normalized}?range=6mo&interval=1d"
+
+
+def parse_yahoo_chart_bars(
+    symbol: str,
+    json_text: str,
+    *,
+    fetched_at: str | None = None,
+) -> list[MarketBar]:
+    normalized_symbol = symbol.strip().upper()
+    rows = _chart_rows(normalized_symbol, json_text)
+    fetched = fetched_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    return [
+        MarketBar(
+            symbol=normalized_symbol,
+            date=str(row["date"]),
+            open=float(_decimal(row["open"])),
+            high=float(_decimal(row["high"])),
+            low=float(_decimal(row["low"])),
+            close=float(_decimal(row["close"])),
+            volume=int(_decimal(row["volume"])),
+            provider="yahoo",
+            fetched_at=fetched,
+        )
+        for row in rows
+    ]
 
 
 def parse_yahoo_chart_json(
@@ -97,6 +122,38 @@ def collect_yahoo_daily_item(symbol: str, *, timeout: float = 10.0) -> SourceIte
     with urlopen(request, timeout=timeout) as response:
         json_text = response.read().decode("utf-8")
     return parse_yahoo_chart_json(symbol, json_text)
+
+
+def collect_yahoo_bars(symbol: str, *, timeout: float = 10.0) -> list[MarketBar]:
+    request = Request(
+        build_yahoo_chart_url(symbol),
+        headers={"User-Agent": "trading-advisor/0.1 local research"},
+    )
+    with urlopen(request, timeout=timeout) as response:
+        json_text = response.read().decode("utf-8")
+    return parse_yahoo_chart_bars(symbol, json_text)
+
+
+def _chart_rows(symbol: str, json_text: str) -> list[dict[str, object]]:
+    data = json.loads(json_text)
+    chart = data.get("chart", {})
+    if not isinstance(chart, dict) or chart.get("error"):
+        raise ValueError(f"Yahoo chart returned an error for {symbol}")
+    results = chart.get("result", [])
+    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+        raise ValueError("Yahoo chart payload does not contain results")
+    result = results[0]
+    timestamps = result.get("timestamp", [])
+    indicators = result.get("indicators", {})
+    if not isinstance(timestamps, list) or not isinstance(indicators, dict):
+        raise ValueError("Yahoo chart payload is missing timestamp or indicators")
+    quote_items = indicators.get("quote", [])
+    if not isinstance(quote_items, list) or not quote_items or not isinstance(quote_items[0], dict):
+        raise ValueError("Yahoo chart payload is missing quote data")
+    rows = _price_rows(timestamps, quote_items[0])
+    if not rows:
+        raise ValueError(f"Yahoo chart for {symbol} does not contain price rows")
+    return rows
 
 
 def _price_rows(timestamps: list[object], quotes: dict[str, object]) -> list[dict[str, object]]:

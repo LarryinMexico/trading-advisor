@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "symbol": "SPY",
+    "interval": "1day",
+    "currency": "USD",
+    "exchange_timezone": "America/New_York"
+  },
+  "values": [
+    {
+      "datetime": "2026-06-30",
+      "open": "741.20",
+      "high": "748.02",
+      "low": "740.89",
+      "close": "746.77",
+      "volume": "49944582"
+    },
+    {
+      "datetime": "2026-06-27",
+      "open": "739.10",
+      "high": "742.00",
+      "low": "738.40",
+      "close": "740.98",
+      "volume": "45000000"
+    }
+  ],
+  "status": "ok"
+}

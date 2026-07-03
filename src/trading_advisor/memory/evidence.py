@@ -154,6 +154,13 @@ def _quality_score(item: SourceItem) -> float:
     provider_scores = {
         "stooq": 12.0,
         "sec": 14.0,
+        "finnhub": 11.0,
+        "fred": 14.0,
+        "bls": 14.0,
+        "rss:federal-reserve-monetary-policy": 14.0,
+        "rss:cnbc-markets": 8.0,
+        "twelve-data": 12.0,
+        "yahoo": 8.0,
         "local-fixture": 4.0,
     }
     source_type_scores = {

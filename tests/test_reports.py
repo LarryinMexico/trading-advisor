@@ -2,7 +2,10 @@ from pathlib import Path
 
 from trading_advisor.collectors.fixtures import load_fixture_source_items
 from trading_advisor.reports.builder import build_sample_report_payload, validate_report_payload
-from trading_advisor.reports.render_email_summary import render_email_summary
+from trading_advisor.reports.render_email_summary import (
+    _effective_quant_stance,
+    render_email_summary,
+)
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
@@ -47,25 +50,103 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
     assert all(row["evidence_sources"] for row in payload["tickers"])
 
 
-def test_email_summary_is_concise_and_points_to_attachments() -> None:
-    items = load_fixture_source_items(ROOT / "tests/fixtures/sample_report/source_items.json")
-    payload = build_sample_report_payload(items, report_date="2026-06-08")
-    payload["tickers"][0]["evidence"] = ["Long evidence detail " * 80]
-    payload["tickers"][0]["rationale"] = "Short rationale."
-    payload["synthesis"] = {
-        "executive_summary": "Concise synthesis.",
-        "key_points": ["Point one.", "Point two."],
-        "risk_notes": ["Risk one."],
-        "provider": {
-            "name": "groq",
-            "model": "openai/gpt-oss-120b",
-            "fallback_reason": None,
+def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
+    payload = {
+        "report_type": "daily",
+        "report_date": "2026-06-08",
+        "generated_at": "2026-06-08T08:00:00+08:00",
+        "market_overview": {
+            "regime": "risk-on",
+            "score": 42.0,
+            "coverage": 1.0,
+            "agreement": 0.8,
+            "benchmarks": {
+                "SPY": {"return_1d_pct": 1.2, "latest_close": 610.0},
+                "QQQ": {"return_1d_pct": 1.8, "latest_close": 550.0},
+                "IWM": {"return_1d_pct": 0.4, "latest_close": 220.0},
+                "TLT": {"return_1d_pct": -0.5, "latest_close": 90.0},
+            },
         },
+        "tickers": [
+            {
+                "symbol": "MSFT",
+                "quant_stance": "buy",
+                "tactical_stance": "buy",
+                "score": 36.0,
+                "confidence": 0.82,
+                "market_metrics": {"return_1d_pct": 2.1, "latest_close": 500.0},
+                "trigger_condition": "站穩 20 日均線。",
+                "invalidation_condition": "跌破 50 日均線。",
+                "source_ids": ["market-msft"],
+            }
+        ],
+        "source_catalog": [
+            {
+                "id": "market-msft",
+                "provider": "twelve-data",
+                "title": "MSFT market data",
+                "summary": "MSFT 上漲 2.1%。",
+                "url": "https://example.com/msft",
+            }
+        ],
+        "investment_synthesis": {
+            "market_view": {
+                "regime": "risk-on",
+                "summary": "大型科技股領漲，但利率風險仍需追蹤。",
+                "source_ids": ["market-msft"],
+            },
+            "market_drivers": [
+                {
+                    "claim": "科技股動能改善。",
+                    "causality": "likely",
+                    "source_ids": ["market-msft"],
+                }
+            ],
+            "focus_tickers": [
+                {
+                    "symbol": "MSFT",
+                    "ai_stance": "buy",
+                    "confidence": 0.78,
+                    "thesis": "趨勢與相對強弱同步改善。",
+                    "catalyst": "下一次財報。",
+                    "risk": "估值壓縮。",
+                    "trigger_condition": "站穩 20 日均線。",
+                    "invalidation_condition": "跌破 50 日均線。",
+                    "source_ids": ["market-msft"],
+                }
+            ],
+            "quant_ai_disagreements": [],
+            "catalysts": [],
+            "risk_summary": [
+                {
+                    "risk": "長端利率快速上升。",
+                    "severity": "high",
+                    "source_ids": ["market-msft"],
+                }
+            ],
+            "provider": {
+                "name": "groq",
+                "model": "openai/gpt-oss-120b",
+                "fallback_reason": None,
+                "live_api_enabled": True,
+            },
+        },
+        "warnings": [],
     }
-
     html = render_email_summary(payload)
 
-    assert "Concise email digest" in html
-    assert "Full evidence is attached as HTML and JSON" in html
-    assert "Short rationale." in html
-    assert "Long evidence detail Long evidence detail" not in html
+    assert "市場環境" in html
+    assert "昨夜漲跌與市場驅動" in html
+    assert "觀察清單總覽" in html
+    assert "持股損益" not in html
+    assert "總成本" not in html
+    assert "重點行動板" in html
+    assert "完整觀察清單" in html
+    assert "風險與資料品質" in html
+    assert "https://example.com/msft" in html
+    assert "附件" not in html
+    assert "404" not in html
+
+
+def test_email_uses_watchlist_quant_stance_without_holdings() -> None:
+    assert _effective_quant_stance({"symbol": "MSFT", "quant_stance": "watch"}) == "watch"

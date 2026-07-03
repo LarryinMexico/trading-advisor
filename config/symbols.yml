@@ -2,111 +2,191 @@ symbols:
   SPY:
     company_name: SPDR S&P 500 ETF Trust
     cik: "0000884394"
+    asset_type: etf
+    sec_companyfacts: false
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: broad-market
     aliases:
       - SPDR S&P 500
       - S&P 500 ETF
   QQQ:
     company_name: Invesco QQQ Trust
     cik: "0001067839"
+    asset_type: etf
+    sec_companyfacts: false
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - Invesco QQQ
       - Nasdaq 100
   TLT:
     company_name: iShares 20+ Year Treasury Bond ETF
     cik: "0001100663"
+    asset_type: etf
+    sec_companyfacts: false
+    sec_forms: [N-CSR, N-PORT, "497"]
+    sector: fixed-income
     aliases:
       - iShares 20+ Year Treasury
       - Treasury Bond ETF
   NVDA:
     company_name: NVIDIA
     cik: "0001045810"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - NVIDIA
       - Nvidia
   CRWV:
     company_name: CoreWeave
     cik: "0001769628"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - CoreWeave
   NBIS:
     company_name: Nebius
     cik: "0001513845"
+    asset_type: adr
+    sec_companyfacts: true
+    sec_forms: [20-F, 6-K]
+    sector: technology
     aliases:
       - Nebius
       - Nebius Group
   MSFT:
     company_name: Microsoft
     cik: "0000789019"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - Microsoft
   AAPL:
     company_name: Apple
     cik: "0000320193"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - Apple
   AMZN:
     company_name: Amazon
     cik: "0001018724"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: consumer-discretionary
     aliases:
       - Amazon
   GOOGL:
     company_name: Alphabet
     cik: "0001652044"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: communication-services
     aliases:
       - Google
       - Alphabet
   META:
     company_name: Meta Platforms
     cik: "0001326801"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: communication-services
     aliases:
       - Meta
       - Facebook
   TSLA:
     company_name: Tesla
     cik: "0001318605"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: consumer-discretionary
     aliases:
       - Tesla
   AVGO:
     company_name: Broadcom
     cik: "0001730168"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - Broadcom
   AMD:
     company_name: Advanced Micro Devices
     cik: "0000002488"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - Advanced Micro Devices
   PLTR:
     company_name: Palantir
     cik: "0001321655"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: technology
     aliases:
       - Palantir
   JPM:
     company_name: JPMorgan Chase
     cik: "0000019617"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: financials
     aliases:
       - JPMorgan
       - JPMorgan Chase
   XOM:
     company_name: Exxon Mobil
     cik: "0000034088"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: energy
     aliases:
       - Exxon
       - Exxon Mobil
   LLY:
     company_name: Eli Lilly
     cik: "0000059478"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: health-care
     aliases:
       - Eli Lilly
       - Lilly
   COST:
     company_name: Costco
     cik: "0000909832"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: consumer-staples
     aliases:
       - Costco
   MCD:
     company_name: McDonald's
     cik: "0000063908"
+    asset_type: equity
+    sec_companyfacts: true
+    sec_forms: [10-K, 10-Q, 8-K]
+    sector: consumer-discretionary
     aliases:
       - McDonald's
       - McDonalds

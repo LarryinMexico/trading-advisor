@@ -1,0 +1,34 @@
+core:
+  - SPY
+  - QQQ
+  - IWM
+  - RSP
+  - TLT
+  - HYG
+  - LQD
+  - GLD
+  - USO
+  - UUP
+
+sectors:
+  - XLK
+  - XLF
+  - XLE
+  - XLV
+  - XLY
+  - XLP
+  - XLI
+  - XLU
+
+fred_series:
+  DFF: Effective Federal Funds Rate
+  DGS2: 2-Year Treasury Yield
+  DGS10: 10-Year Treasury Yield
+  T10Y2Y: 10Y-2Y Treasury Spread
+  BAMLH0A0HYM2: US High Yield Option-Adjusted Spread
+  VIXCLS: CBOE Volatility Index
+  CPIAUCSL: Consumer Price Index
+  PCEPILFE: Core PCE Price Index
+  UNRATE: Unemployment Rate
+  PAYEMS: Total Nonfarm Payrolls
+  ICSA: Initial Jobless Claims

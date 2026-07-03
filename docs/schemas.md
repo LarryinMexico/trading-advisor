@@ -15,8 +15,8 @@ This document is the source of truth for V0 data contracts.
 - `summary`: normalized source summary
 - `symbols`: list of related US ticker symbols
 
-Stooq daily CSV rows are normalized as `source_type = market`, `provider = stooq`, and
-`external_id = <ticker>.us`.
+Twelve Data bars are stored in `market_bar` with `provider = twelve-data`. Yahoo bars use
+`provider = yahoo` only when the primary source misses a symbol.
 
 Yahoo chart fallback rows are normalized as `source_type = market`, `provider = yahoo`, and
 `external_id = <ticker>`.
@@ -36,13 +36,27 @@ SEC submissions are normalized as `source_type = filing`, `provider = sec`, and
 - `symbols.<ticker>.company_name`
 - `symbols.<ticker>.aliases`: list of strings used for source tagging
 - `symbols.<ticker>.cik`: optional 10-digit SEC CIK used for SEC evidence
+- `symbols.<ticker>.asset_type`: `equity`, `etf`, or `adr`
+- `symbols.<ticker>.sec_companyfacts`: whether companyfacts is applicable
+- `symbols.<ticker>.sec_forms`: supported SEC forms
+- `symbols.<ticker>.sector`: configured sector classification
 
 `config/rss_feeds.yml`:
 
 - `feeds`: list of RSS feed entries. Empty by default.
 - Each feed may include `name`, `url`, `enabled`, and `category`.
 
-The daily pipeline fetches these URLs only when `--use-config-rss-feeds` is provided.
+The daily pipeline fetches these URLs only with `--use-live-data` or
+`--use-config-rss-feeds`.
+
+`config/market_universe.yml` defines core cross-asset symbols, sector ETFs, and FRED series.
+
+## Market and provider state
+
+`market_bar` stores symbol/date OHLCV, provider, and fetch timestamp. `fundamental_snapshot`
+stores one period-aligned US-GAAP/IFRS metric set with period type, taxonomy, and source id.
+`provider_run` stores provider status, requests, expected/succeeded coverage, fallback count,
+freshness, and sanitized warning.
 
 ## Memory chunk
 
@@ -57,6 +71,10 @@ The daily pipeline fetches these URLs only when `--use-config-rss-feeds` is prov
 - `generated_at`: ISO datetime string
 - `provider`: LLM/provider metadata object
 - `synthesis`: optional local or LLM-generated synthesis object
+- `investment_synthesis`: strict-schema cited Groq second opinion
+- `market_overview`: regime, component signals, cross-asset benchmarks, sectors, and macro values
+- `source_catalog`: redacted evidence sources addressable by source id
+- `data_health`: per-provider coverage/freshness diagnostics
 - `warnings`: list of missing-data or guardrail warnings
 - `tickers`: watchlist rows
 
@@ -87,6 +105,11 @@ Each ticker row must include:
 - `evidence_sources`: list of source metadata objects
 - `risks`: list of risk strings
 - `source_ids`: list of source ids used for the row
+- `score`, `quant_stance`, `tactical_stance`, and optional strategic fields
+- `market_metrics`: deterministic returns, trend, ATR, volatility, volume, range, relative strength
+- `fundamentals`: aligned growth, margin, balance-sheet, cash-flow, and valuation metrics
+- `fundamental_period_end`, `fundamental_period_type`, and `fundamental_taxonomy`
+- `trigger_condition` and `invalidation_condition`
 
 Each `evidence_sources` entry includes:
 
@@ -110,4 +133,3 @@ When duplicates exist, the highest-scoring and freshest source is retained.
 - Embeddings
 - YouTube transcripts
 - Broker accounts
-- Portfolio holdings

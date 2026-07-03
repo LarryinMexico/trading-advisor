@@ -33,12 +33,12 @@ Report text and LLM outputs consumed by code must not include:
 - autonomous rebalancing
 - OpenAI API key requirements
 
-## V0 model policy
+## Model policy
 
-V0 sample reports must run without LLM API keys. Groq, Gemini, and Ollama are allowed as
-configurable providers, but external model calls are disabled by default.
+Sample and fixture reports must run without LLM API keys. Live provider calls are disabled by
+default. The scheduled report uses one Groq `openai/gpt-oss-120b` request and no OpenAI API.
 
-## Optional synthesis contract
+## Legacy synthesis contract
 
 When optional LLM synthesis is enabled, the model must return only this JSON object:
 
@@ -63,3 +63,31 @@ All synthesis text must pass the same project guardrails as report rows:
 - no portfolio allocation
 - no autonomous rebalancing
 - no OpenAI API key requirements
+
+## Evidence-first synthesis contract
+
+Live daily/weekly reports use Groq strict JSON Schema. The response contains exactly:
+
+- `market_view`: regime, concise Traditional Chinese view, source ids
+- `market_drivers`: at most three cited claims with `confirmed`, `likely`, or `unknown`
+- `watchlist_view`: overall risk view for the configured research watchlist
+- `focus_tickers`: at most five independent AI stances, thesis, catalyst, risk, trigger, invalidation
+- `quant_ai_disagreements`: explicit differences from deterministic quant stances
+- `catalysts`: dated cited events
+- `risk_summary`: at most five cited risks
+
+Every judgment requires source ids present in the deterministic `source_catalog`. `confirmed`
+causality additionally requires a source explicitly marked as making that causal link. Missing,
+invented, or fixture source ids reject the report. All narrative fields must contain Traditional
+Chinese, while tickers, source names, and finance abbreviations may remain English.
+
+The compact source packet exposes this eligibility as `causal=true`. When no visible source has
+that flag, the request schema removes `confirmed` from the allowed causality values and the model
+must use `likely` or `unknown`. The parser retains the same rule as a second validation layer.
+
+The model cannot modify prices, financial values, deterministic quant scores, quant stances,
+confidence, or evidence attribution. The compact decision packet is bounded to approximately
+6,000 input tokens, and schema field/array limits control email length without cutting sentences.
+The Groq GPT-OSS request uses `reasoning_effort=low` and a 2,400-token completion ceiling so the
+single strict-schema request remains within the free 8,000 TPM guard. All 20 tickers keep a compact
+quant summary; only the five highest-priority rows include detailed fundamentals and trigger data.

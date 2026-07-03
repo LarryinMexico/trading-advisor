@@ -32,3 +32,42 @@ class PipelineResult:
     html_path: object
     db_path: object
     synthesis_status: str | None = None
+
+
+@dataclass(frozen=True)
+class MarketBar:
+    symbol: str
+    date: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+    provider: str
+    fetched_at: str
+
+
+@dataclass(frozen=True)
+class ProviderRun:
+    run_id: str
+    provider: str
+    status: str
+    requests_used: int
+    expected_count: int
+    succeeded_count: int
+    fallback_count: int
+    latest_data_at: str | None
+    warning: str | None
+
+
+@dataclass(frozen=True)
+class FundamentalSnapshot:
+    id: str
+    symbol: str
+    period_end: str
+    period_type: str
+    taxonomy: str
+    currency: str
+    metrics: dict[str, float | None]
+    source_item_id: str | None
+    created_at: str

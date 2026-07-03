@@ -49,11 +49,18 @@ def request_synthesis_text(
     prompt: str,
     model: str | None,
     timeout_seconds: int = 30,
+    json_schema: dict[str, object] | None = None,
 ) -> str:
     if not provider.can_call_live_api:
         raise ProviderCallError("live LLM provider disabled")
     if provider.name == "groq":
-        return _request_groq(provider, prompt=prompt, model=model, timeout_seconds=timeout_seconds)
+        return _request_groq(
+            provider,
+            prompt=prompt,
+            model=model,
+            timeout_seconds=timeout_seconds,
+            json_schema=json_schema,
+        )
     if provider.name == "gemini":
         return _request_gemini(
             provider,
@@ -77,21 +84,37 @@ def _request_groq(
     prompt: str,
     model: str | None,
     timeout_seconds: int,
+    json_schema: dict[str, object] | None = None,
 ) -> str:
     api_key = _required_env(provider.definition.api_key_env)
     model_name = _required_model(model)
     base_url = (provider.definition.base_url or "https://api.groq.com/openai/v1").rstrip("/")
     body = {
         "model": model_name,
+        "max_completion_tokens": 2400,
+        "reasoning_effort": "low",
         "messages": [
             {
                 "role": "system",
-                "content": "Return only JSON that matches the requested schema.",
+                "content": (
+                    "Return only JSON that matches the requested schema. "
+                    "Act as a US equity and cross-asset strategist, fundamental analyst, "
+                    "and risk officer. Do not provide execution, sizing, or allocation."
+                ),
             },
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.1,
     }
+    if json_schema is not None:
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "investment_synthesis",
+                "strict": True,
+                "schema": json_schema,
+            },
+        }
     data = _post_json(
         f"{base_url}/chat/completions",
         body,
@@ -217,7 +240,32 @@ def _provider_error_message(body_text: str) -> str | None:
     if not isinstance(error, dict):
         return None
     message = error.get("message")
-    return str(message) if message else None
+    if not message:
+        return None
+    diagnostic = _failed_generation_diagnostic(error.get("failed_generation"))
+    return f"{message} {diagnostic}" if diagnostic else str(message)
+
+
+def _failed_generation_diagnostic(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    details = [f"failed_generation_chars={len(value)}"]
+    try:
+        generated = json.loads(value)
+    except json.JSONDecodeError as exc:
+        details.extend(
+            [
+                "failed_generation_json=false",
+                f"json_error_position={exc.pos}",
+            ]
+        )
+    else:
+        details.append("failed_generation_json=true")
+        if isinstance(generated, dict):
+            details.append("fields=" + ",".join(sorted(str(field) for field in generated)))
+        else:
+            details.append(f"json_type={type(generated).__name__}")
+    return "(" + "; ".join(details) + ")"
 
 
 def _required_model(model: str | None) -> str:

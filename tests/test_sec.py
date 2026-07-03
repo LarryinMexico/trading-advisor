@@ -6,6 +6,7 @@ import pytest
 from trading_advisor.collectors.sec import (
     SecConfigError,
     collect_sec_live_items,
+    collect_sec_live_result,
     load_sec_fixture_items,
     normalize_cik,
 )
@@ -54,9 +55,10 @@ def test_collect_sec_live_items_requires_user_agent(monkeypatch: pytest.MonkeyPa
 
 def test_collect_sec_live_items_respects_request_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor test@example.com")
+    monkeypatch.delenv("MAX_SEC_REQUESTS_PER_RUN", raising=False)
     monkeypatch.setenv("MAX_PROVIDER_REQUESTS_PER_RUN", "0")
 
-    with pytest.raises(SecConfigError, match="MAX_PROVIDER_REQUESTS_PER_RUN"):
+    with pytest.raises(SecConfigError, match="MAX_SEC_REQUESTS_PER_RUN"):
         collect_sec_live_items(symbol="MSFT", cik="789019")
 
 
@@ -97,3 +99,95 @@ def test_collect_sec_live_items_normalizes_mocked_live_payloads(
         "sec-msft-companyfacts-2026-03-31",
     ]
     assert not payloads
+
+
+def test_sec_etf_skips_companyfacts_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    submissions = json.loads((ROOT / "tests/fixtures/sec/submissions_msft.json").read_text())
+    requested_urls: list[str] = []
+
+    def fake_request_json(
+        url: str,
+        *,
+        user_agent: str,
+        timeout: float,
+    ) -> dict[str, object]:
+        requested_urls.append(url)
+        return submissions
+
+    monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor test@example.com")
+    monkeypatch.setenv("MAX_SEC_REQUESTS_PER_RUN", "1")
+    monkeypatch.setattr("trading_advisor.collectors.sec._request_json", fake_request_json)
+
+    result = collect_sec_live_result(
+        symbol="SPY",
+        cik="0000884394",
+        forms=("10-K", "10-Q", "8-K"),
+        lookback_days=90,
+        as_of_date="2026-06-10",
+        include_companyfacts=False,
+    )
+
+    assert len(requested_urls) == 1
+    assert "/submissions/" in requested_urls[0]
+    assert result.warnings == []
+
+
+def test_sec_companyfacts_failure_keeps_submission_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submissions = json.loads((ROOT / "tests/fixtures/sec/submissions_msft.json").read_text())
+
+    def fake_request_json(
+        url: str,
+        *,
+        user_agent: str,
+        timeout: float,
+    ) -> dict[str, object]:
+        if "/companyfacts/" in url:
+            raise SecConfigError("SEC request failed: HTTP Error 404: Not Found")
+        return submissions
+
+    monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor test@example.com")
+    monkeypatch.setenv("MAX_SEC_REQUESTS_PER_RUN", "2")
+    monkeypatch.setattr("trading_advisor.collectors.sec._request_json", fake_request_json)
+
+    result = collect_sec_live_result(
+        symbol="MSFT",
+        cik="0000789019",
+        forms=("10-Q", "8-K"),
+        lookback_days=90,
+        as_of_date="2026-06-10",
+        include_companyfacts=True,
+    )
+
+    assert [item.source_type for item in result.items] == ["filing", "filing"]
+    assert result.warnings == ["SEC companyfacts unavailable for MSFT."]
+
+
+def test_sec_8k_item_codes_are_classified_without_directional_stance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submissions = json.loads((ROOT / "tests/fixtures/sec/submissions_msft.json").read_text())
+    submissions["filings"]["recent"]["items"] = ["", "2.02"]
+
+    monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor test@example.com")
+    monkeypatch.setenv("MAX_SEC_REQUESTS_PER_RUN", "1")
+    monkeypatch.setattr(
+        "trading_advisor.collectors.sec._request_json",
+        lambda *_args, **_kwargs: submissions,
+    )
+
+    result = collect_sec_live_result(
+        symbol="MSFT",
+        cik="0000789019",
+        forms=("8-K",),
+        as_of_date="2026-06-10",
+        lookback_days=90,
+        include_companyfacts=False,
+    )
+
+    assert len(result.items) == 1
+    assert result.items[0].raw["item_codes"] == ["2.02"]
+    assert result.items[0].raw["event_type"] == "earnings-update"
+    assert result.items[0].raw["event_direction"] == 0
+    assert "earnings update" in result.items[0].summary

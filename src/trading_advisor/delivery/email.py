@@ -6,7 +6,6 @@ import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from email.message import EmailMessage
-from pathlib import Path
 from typing import Protocol
 
 
@@ -70,44 +69,31 @@ def build_report_email(
     report_type: str,
     report_date: str,
     settings: EmailSettings,
-    html_path: Path | None = None,
-    json_path: Path | None = None,
-    html_text: str | None = None,
-    body_html_text: str | None = None,
-    json_bytes: bytes | None = None,
-    json_filename: str | None = None,
-    html_filename: str | None = None,
+    body_html_text: str,
+    regime: str = "neutral",
+    focus_count: int = 0,
+    quality_alert: bool = False,
 ) -> EmailMessage:
     normalized_type = report_type.strip().lower()
     if normalized_type not in {"daily", "weekly"}:
         raise EmailConfigError(f"Unsupported report type: {report_type}")
-    resolved_html = html_text if html_text is not None else _read_html(html_path)
-    resolved_body_html = body_html_text or resolved_html
-    resolved_json = json_bytes if json_bytes is not None else _read_json(json_path)
-    json_attachment_name = json_filename or _json_filename(json_path)
-    html_attachment_name = html_filename or _html_filename(html_path)
+    if not body_html_text.strip():
+        raise EmailConfigError("Email HTML body is required")
 
     message = EmailMessage()
-    message["Subject"] = f"[trading-advisor] {normalized_type.title()} Report - {report_date}"
+    if quality_alert:
+        subject = f"[trading-advisor] 資料品質異常 - {report_date}"
+    else:
+        label = "美股晨報" if normalized_type == "daily" else "美股週報"
+        subject = (
+            f"[trading-advisor] {label} {report_date} | "
+            f"{_regime_label(regime)} | {focus_count} 項重點"
+        )
+    message["Subject"] = subject
     message["From"] = settings.sender
     message["To"] = settings.recipient
-    message.set_content(
-        f"{normalized_type.title()} report for {report_date}. "
-        "Open this message in an HTML-capable email client."
-    )
-    message.add_alternative(resolved_body_html, subtype="html")
-    message.add_attachment(
-        resolved_html.encode(),
-        maintype="text",
-        subtype="html",
-        filename=html_attachment_name,
-    )
-    message.add_attachment(
-        resolved_json,
-        maintype="application",
-        subtype="json",
-        filename=json_attachment_name,
-    )
+    message.set_content("請使用支援 HTML 的郵件程式閱讀本報告。")
+    message.add_alternative(body_html_text, subtype="html")
     return message
 
 
@@ -126,25 +112,9 @@ def send_report_email(
         raise EmailDeliveryError("Email delivery failed.") from exc
 
 
-def _read_html(path: Path | None) -> str:
-    if path is None or not path.exists():
-        raise EmailConfigError("HTML report file does not exist")
-    return path.read_text()
-
-
-def _read_json(path: Path | None) -> bytes:
-    if path is None or not path.exists():
-        raise EmailConfigError("JSON report file does not exist")
-    return path.read_bytes()
-
-
-def _json_filename(path: Path | None) -> str:
-    if path is None:
-        raise EmailConfigError("JSON attachment filename is required")
-    return path.name
-
-
-def _html_filename(path: Path | None) -> str:
-    if path is None:
-        raise EmailConfigError("HTML attachment filename is required")
-    return path.name
+def _regime_label(value: str) -> str:
+    return {
+        "risk-on": "Risk-on",
+        "neutral": "Neutral",
+        "risk-off": "Risk-off",
+    }.get(value.strip().lower(), "Neutral")

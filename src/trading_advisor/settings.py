@@ -18,6 +18,10 @@ class SymbolConfig:
     aliases_by_symbol: dict[str, tuple[str, ...]]
     company_name_by_symbol: dict[str, str]
     cik_by_symbol: dict[str, str]
+    asset_type_by_symbol: dict[str, str]
+    sec_companyfacts_by_symbol: dict[str, bool]
+    sec_forms_by_symbol: dict[str, tuple[str, ...]]
+    sector_by_symbol: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,17 @@ class ReportConfig:
     min_confidence: float
 
 
+@dataclass(frozen=True)
+class MarketUniverseConfig:
+    core_symbols: tuple[str, ...]
+    sector_symbols: tuple[str, ...]
+    fred_series: dict[str, str]
+
+    @property
+    def all_symbols(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.core_symbols, *self.sector_symbols)))
+
+
 def _load_yaml(path: Path) -> dict[str, Any]:
     data = yaml.safe_load(path.read_text()) or {}
     if not isinstance(data, dict):
@@ -102,6 +117,10 @@ def load_symbol_config(path: Path) -> SymbolConfig:
     aliases_by_symbol: dict[str, tuple[str, ...]] = {}
     company_name_by_symbol: dict[str, str] = {}
     cik_by_symbol: dict[str, str] = {}
+    asset_type_by_symbol: dict[str, str] = {}
+    sec_companyfacts_by_symbol: dict[str, bool] = {}
+    sec_forms_by_symbol: dict[str, tuple[str, ...]] = {}
+    sector_by_symbol: dict[str, str] = {}
     for raw_symbol, raw_config in symbols_data.items():
         symbol = str(raw_symbol).strip().upper()
         if not symbol:
@@ -120,10 +139,27 @@ def load_symbol_config(path: Path) -> SymbolConfig:
         cik = _optional_str(raw_config.get("cik"))
         if cik:
             cik_by_symbol[symbol] = _normalize_cik(cik)
+        asset_type = str(raw_config.get("asset_type", "equity")).strip().lower()
+        if asset_type not in {"equity", "etf", "adr"}:
+            raise ValueError(f"asset_type for {symbol} must be equity, etf, or adr")
+        raw_forms = raw_config.get("sec_forms", ["10-K", "10-Q", "8-K"])
+        if not isinstance(raw_forms, list) or not all(isinstance(form, str) for form in raw_forms):
+            raise ValueError(f"sec_forms for {symbol} must be a list of strings")
+        forms = tuple(form.strip().upper() for form in raw_forms if form.strip())
+        asset_type_by_symbol[symbol] = asset_type
+        sec_companyfacts_by_symbol[symbol] = bool(
+            raw_config.get("sec_companyfacts", asset_type != "etf")
+        )
+        sec_forms_by_symbol[symbol] = forms
+        sector_by_symbol[symbol] = str(raw_config.get("sector", "unclassified")).strip().lower()
     return SymbolConfig(
         aliases_by_symbol=aliases_by_symbol,
         company_name_by_symbol=company_name_by_symbol,
         cik_by_symbol=cik_by_symbol,
+        asset_type_by_symbol=asset_type_by_symbol,
+        sec_companyfacts_by_symbol=sec_companyfacts_by_symbol,
+        sec_forms_by_symbol=sec_forms_by_symbol,
+        sector_by_symbol=sector_by_symbol,
     )
 
 
@@ -213,10 +249,32 @@ def load_report_config(path: Path) -> ReportConfig:
     )
 
 
+def load_market_universe_config(path: Path) -> MarketUniverseConfig:
+    data = _load_yaml(path)
+    core = _string_list(data.get("core"), field="market universe core")
+    sectors = _string_list(data.get("sectors"), field="market universe sectors")
+    raw_fred = data.get("fred_series", {})
+    if not isinstance(raw_fred, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in raw_fred.items()
+    ):
+        raise ValueError("fred_series must be a mapping of series ids to names")
+    return MarketUniverseConfig(
+        core_symbols=tuple(symbol.strip().upper() for symbol in core),
+        sector_symbols=tuple(symbol.strip().upper() for symbol in sectors),
+        fred_series={key.strip().upper(): value.strip() for key, value in raw_fred.items()},
+    )
+
+
 def _optional_str(value: object) -> str | None:
     if value is None:
         return None
     return str(value)
+
+
+def _string_list(value: object, *, field: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{field} must be a list of strings")
+    return [item.strip() for item in value if item.strip()]
 
 
 def _strip_env_quotes(value: str) -> str:

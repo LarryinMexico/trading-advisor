@@ -3,16 +3,18 @@
 `trading-advisor` is a local-first research harness. V0 proves the repo shape,
 data contracts, SQLite retrieval, and fixture-driven report generation before any live API work.
 
-## V0 flow
+## Evidence-first flow
 
 ```text
-fixtures
-  -> normalize source items
-  -> store source metadata and chunks in SQLite
-  -> retrieve evidence with FTS5
-  -> combine evidence with config/watchlist.yml
-  -> build report payload
-  -> render JSON and HTML files
+explicit live opt-in
+  -> Twelve Data market bars + Yahoo missing-symbol fallback
+  -> Finnhub news/events/profiles + SEC/FRED/BLS/official RSS
+  -> normalize and persist non-sensitive research data in SQLite
+  -> compute market regime, technical metrics, aligned fundamentals, and quant scores
+  -> send compact cited packet to Groq strict JSON Schema
+  -> validate source ids, freshness, coverage, and privacy
+  -> render redacted JSON/HTML diagnostics
+  -> send self-contained Chinese watchlist email
 ```
 
 The daily report path must preserve the configured watchlist even when the fixture set has no
@@ -27,40 +29,36 @@ position sizing, portfolio allocation, broker integration, or autonomous rebalan
 
 ## Provider strategy
 
-V0 runs without external APIs. Later provider adapters may add low-key-dependency sources such
-as RSS, SEC data, Stooq-style market data, Groq, Gemini, or Ollama. Provider names, model names,
-quota limits, and live API enablement must remain configurable.
+Offline fixture tests require no external APIs. Live reports use only explicitly enabled,
+configurable free-tier or official sources. Per-provider request/credit budgets prevent runaway
+usage. Groq, Gemini, and Ollama remain configurable, while the scheduled evidence-first report
+uses Groq `openai/gpt-oss-120b` with one strict-schema request per run.
 
 OpenAI paid API services are not part of this project.
 
-Optional LLM synthesis is a post-processing layer over the deterministic report. It may add an
-executive summary, key points, and risk notes, but it must not overwrite ticker stances,
-confidence, source ids, or evidence attribution. When live LLM access is disabled or fails, the
-pipeline attaches a local deterministic fallback synthesis and still writes the report.
+LLM synthesis is a post-processing layer over the deterministic report. It adds cited market,
+watchlist-risk, catalyst, and ticker opinions, but cannot overwrite market data, fundamentals,
+quant scores, quant stances, confidence, source ids, or evidence attribution. Fallback output is
+retained for diagnostics but cannot pass email readiness.
 
-## First live-data adapter
+## Live provider routing
 
-Stooq daily CSV is the first keyless market-data adapter. It normalizes daily OHLCV CSV rows
-into `SourceItem` market evidence. Tests use local CSV fixtures, while live downloads require
-an explicit `--use-stooq-live` flag. When Stooq returns a browser-verification or otherwise
-unparseable response, the daily pipeline attempts a no-key Yahoo chart fallback for the same
-market-data slot.
+The Phase 9 live path is explicitly enabled with `--use-live-data`. Twelve Data supplies at
+least 120 daily bars for the watchlist plus cross-asset and sector baskets. Yahoo is used only
+for symbols missing from Twelve Data. Stooq remains available only for legacy fixture/manual
+compatibility and is not part of the scheduled live path.
 
-RSS XML is the first keyless text evidence adapter. Tests use local RSS fixtures, while live
-downloads require explicit `--rss-url` arguments or `--use-config-rss-feeds` for URLs stored
-in `config/rss_feeds.yml`. Configured RSS feeds are not fetched by the default command. RSS
-items are ticker-tagged against the configured watchlist and dropped when they do not mention
-a configured symbol or known alias. Ticker aliases live in `config/symbols.yml`; persistent RSS
-feed URLs live in `config/rss_feeds.yml`.
+Finnhub supplies ticker news, general market news, earnings events, and market capitalization.
+Profiles use a seven-day SQLite cache. FRED supplies macro series, BLS supplies release events,
+Federal Reserve Monetary Policy RSS supplies official policy news, and CNBC is a fallback source.
+All text sources are deduplicated and ranked by direct relationship, freshness, and source quality.
+The BLS calendar uses the official downloadable ICS endpoint and reuses the configured contact
+`SEC_USER_AGENT`; generic anonymous User-Agents may be rejected by BLS.
 
-The Federal Reserve feed is categorized as macro. Items without direct ticker matches are
-stored against SPY, QQQ, and TLT so they remain broad market context. CNBC news still requires
-a configured ticker or alias match. The parser supports RSS 2.0 and Atom.
-
-SEC EDGAR is the first keyless filings/fundamentals adapter. Tests use local SEC fixtures.
-Live SEC access requires explicit `--use-sec-live`, a configured `SEC_USER_AGENT`, and a positive
-`MAX_PROVIDER_REQUESTS_PER_RUN`. CIK values live in `config/symbols.yml`; they are not hardcoded
-in collector code.
+SEC submissions and companyfacts are independent requests. ETF routing skips companyfacts;
+eligible equities/ADRs use US-GAAP or IFRS period-aligned snapshots. Companyfacts snapshots use
+a seven-day cache while submissions remain daily. A filing metadata event is neutral until
+supported by extracted facts or another directional source.
 
 ## Weekly flow
 
@@ -71,9 +69,13 @@ with the latest earlier weekly report stored in SQLite, then renders JSON and HT
 ## Delivery flow
 
 Email delivery validates the generated report before opening an SMTP connection. A report must
-contain a complete watchlist, live Groq synthesis without fallback, and sufficient source
-evidence. Gmail SMTP sends a concise HTML digest as the message body and attaches the full HTML
-report plus the JSON payload.
+contain complete and fresh watchlist/core-market data, no fixtures, aligned fundamentals, live
+Groq synthesis without fallback, and only valid source citations. Gmail SMTP sends one
+self-contained Traditional Chinese HTML body with no attachments.
+
+The delivery path does not accept holdings, quantities, cost basis, market value, or P&L. A
+critical readiness failure sends a sanitized data-quality email without stances or investment
+conclusions, then exits nonzero.
 
 The scheduled GitHub Actions workflow restores SQLite from the newest available state artifact,
 generates a report, uploads state/report artifacts, and only then attempts email delivery.

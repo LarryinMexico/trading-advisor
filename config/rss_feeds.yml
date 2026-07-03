@@ -1,7 +1,7 @@
-# Enabled feeds are still fetched only when --use-config-rss-feeds is passed.
+# Enabled feeds are fetched only with --use-live-data or --use-config-rss-feeds.
 feeds:
-  - name: federal-reserve-press
-    url: https://www.federalreserve.gov/feeds/press_all.xml
+  - name: federal-reserve-monetary-policy
+    url: https://www.federalreserve.gov/feeds/press_monetary.xml
     enabled: true
     category: macro
   - name: cnbc-markets

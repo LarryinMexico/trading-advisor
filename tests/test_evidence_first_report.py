@@ -1,0 +1,119 @@
+from datetime import date
+from pathlib import Path
+
+from trading_advisor.models import FundamentalSnapshot, MarketBar, SourceItem
+from trading_advisor.reports.evidence_first import build_evidence_first_payload
+from trading_advisor.settings import load_market_universe_config, load_symbol_config
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_evidence_first_report_contains_market_regime_and_quant_fields() -> None:
+    watchlist = ["SPY", "NVDA"]
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {
+        symbol: _bars(symbol, step=2 if symbol == "NVDA" else 1)
+        for symbol in set([*watchlist, *universe.all_symbols])
+    }
+    items = [
+        SourceItem(
+            id="news-nvda-demand",
+            source_type="news",
+            provider="finnhub",
+            external_id="1",
+            url="https://example.test/nvda",
+            title="NVIDIA demand update",
+            published_at="2026-06-30",
+            fetched_at="2026-07-01T08:00:00+08:00",
+            summary="NVIDIA enterprise demand update.",
+            symbols=("NVDA",),
+            raw={"event_direction": 1},
+        )
+    ]
+
+    payload = build_evidence_first_payload(
+        items=items,
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={},
+        watchlist=watchlist,
+        symbol_config=symbols,
+        universe=universe,
+        report_type="daily",
+        report_date="2026-07-01",
+    )
+
+    nvda = next(row for row in payload["tickers"] if row["symbol"] == "NVDA")
+    assert payload["market_overview"]["regime"] in {"risk-on", "neutral", "risk-off"}
+    assert nvda["quant_stance"] == nvda["stance"]
+    assert nvda["score"] >= 25
+    assert nvda["market_metrics"]["return_20d"] > 0
+    assert nvda["trigger_condition"]
+    assert nvda["invalidation_condition"]
+    assert payload["source_catalog"][0]["id"] == "news-nvda-demand"
+    assert "fixture" not in {source["provider"] for source in payload["source_catalog"]}
+
+
+def test_weekly_evidence_report_uses_strategic_score() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {
+        symbol: _bars(symbol, step=2 if symbol == "NVDA" else 1)
+        for symbol in set(["NVDA", *universe.all_symbols])
+    }
+    fundamental = FundamentalSnapshot(
+        id="fundamental-nvda-2026-03-31",
+        symbol="NVDA",
+        period_end="2026-03-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={
+            "revenue_yoy_pct": 30.0,
+            "free_cash_flow_ttm": 20.0,
+            "net_income_ttm": 15.0,
+            "net_cash": 10.0,
+            "price_to_earnings": 24.0,
+            "free_cash_flow_yield_pct": 5.0,
+        },
+        source_item_id="sec-nvda-facts",
+        created_at="2026-04-30T08:00:00+08:00",
+    )
+
+    payload = build_evidence_first_payload(
+        items=[],
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={"NVDA": fundamental},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="weekly",
+        report_date="2026-07-01",
+    )
+
+    row = payload["tickers"][0]
+    assert row["horizon"] == "long-term"
+    assert row["quant_stance"] == "buy"
+    assert row["tactical_stance"] in {"buy", "hold", "sell", "watch"}
+    assert "growth" in row["strategic_score_dimensions"]
+
+
+def _bars(symbol: str, *, step: float) -> list[MarketBar]:
+    bars = []
+    start = date(2026, 4, 1)
+    for index in range(65):
+        close = 100 + index * step
+        bars.append(
+            MarketBar(
+                symbol=symbol,
+                date=date.fromordinal(start.toordinal() + index).isoformat(),
+                open=close - 1,
+                high=close + 1,
+                low=close - 1,
+                close=close,
+                volume=1_000_000 + index * 10_000,
+                provider="twelve-data",
+                fetched_at="2026-07-01T08:00:00+08:00",
+            )
+        )
+    return bars

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from trading_advisor.models import SourceItem
+from trading_advisor.analytics.fundamentals import build_fundamental_snapshot
+from trading_advisor.models import FundamentalSnapshot, SourceItem
 
 SEC_BASE_URL = "https://data.sec.gov"
 
@@ -21,6 +22,7 @@ class SecConfigError(ValueError):
 class SecSourceResult:
     items: list[SourceItem]
     warnings: list[str]
+    fundamentals: list[FundamentalSnapshot] = field(default_factory=list)
 
 
 def normalize_cik(value: str) -> str:
@@ -105,40 +107,94 @@ def collect_sec_live_items(
     as_of_date: str | None = None,
     timeout: float = 20.0,
 ) -> list[SourceItem]:
+    return collect_sec_live_result(
+        symbol=symbol,
+        cik=cik,
+        forms=forms,
+        lookback_days=lookback_days,
+        as_of_date=as_of_date,
+        timeout=timeout,
+        include_companyfacts=True,
+    ).items
+
+
+def collect_sec_live_result(
+    *,
+    symbol: str,
+    cik: str,
+    forms: tuple[str, ...] = ("10-K", "10-Q", "8-K"),
+    lookback_days: int = 30,
+    as_of_date: str | None = None,
+    timeout: float = 20.0,
+    include_companyfacts: bool = True,
+) -> SecSourceResult:
     user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
     if not user_agent:
         raise SecConfigError("SEC_USER_AGENT is required for SEC live access")
-    max_requests = int(os.environ.get("MAX_PROVIDER_REQUESTS_PER_RUN", "0") or "0")
-    if max_requests < 2:
-        raise SecConfigError("MAX_PROVIDER_REQUESTS_PER_RUN must be at least 2 for SEC live access")
+    max_requests = int(
+        os.environ.get(
+            "MAX_SEC_REQUESTS_PER_RUN",
+            os.environ.get("MAX_PROVIDER_REQUESTS_PER_RUN", "0"),
+        )
+        or "0"
+    )
+    required_requests = 2 if include_companyfacts else 1
+    if max_requests < required_requests:
+        raise SecConfigError(
+            f"MAX_SEC_REQUESTS_PER_RUN must be at least {required_requests} for SEC live access"
+        )
 
     normalized_cik = normalize_cik(cik)
-    submissions = _request_json(
-        f"{SEC_BASE_URL}/submissions/CIK{normalized_cik}.json",
-        user_agent=user_agent,
-        timeout=timeout,
-    )
-    companyfacts = _request_json(
-        f"{SEC_BASE_URL}/api/xbrl/companyfacts/CIK{normalized_cik}.json",
-        user_agent=user_agent,
-        timeout=timeout,
-    )
-    return [
-        *_parse_submissions(
-            symbol=symbol,
-            cik=normalized_cik,
-            submissions=submissions,
-            forms=forms,
-            lookback_days=lookback_days,
-            as_of_date=as_of_date or date.today().isoformat(),
-            fetched_at=None,
-        ),
-        *_parse_companyfacts(
-            symbol=symbol,
-            cik=normalized_cik,
-            companyfacts=companyfacts,
-        ),
-    ]
+    items: list[SourceItem] = []
+    warnings: list[str] = []
+    fundamentals: list[FundamentalSnapshot] = []
+    try:
+        submissions = _request_json(
+            f"{SEC_BASE_URL}/submissions/CIK{normalized_cik}.json",
+            user_agent=user_agent,
+            timeout=timeout,
+        )
+    except SecConfigError:
+        warnings.append(f"SEC submissions unavailable for {symbol}.")
+    else:
+        items.extend(
+            _parse_submissions(
+                symbol=symbol,
+                cik=normalized_cik,
+                submissions=submissions,
+                forms=forms,
+                lookback_days=lookback_days,
+                as_of_date=as_of_date or date.today().isoformat(),
+                fetched_at=None,
+            )
+        )
+    if include_companyfacts:
+        try:
+            companyfacts = _request_json(
+                f"{SEC_BASE_URL}/api/xbrl/companyfacts/CIK{normalized_cik}.json",
+                user_agent=user_agent,
+                timeout=timeout,
+            )
+        except SecConfigError:
+            warnings.append(f"SEC companyfacts unavailable for {symbol}.")
+        else:
+            items.extend(
+                _parse_companyfacts(
+                    symbol=symbol,
+                    cik=normalized_cik,
+                    companyfacts=companyfacts,
+                )
+            )
+            snapshot = build_fundamental_snapshot(
+                symbol,
+                companyfacts,
+                source_item_id=(
+                    items[-1].id if items and items[-1].source_type == "fundamentals" else None
+                ),
+            )
+            if snapshot is not None:
+                fundamentals.append(snapshot)
+    return SecSourceResult(items=items, warnings=warnings, fundamentals=fundamentals)
 
 
 def _parse_submissions(
@@ -164,6 +220,7 @@ def _parse_submissions(
     report_dates = _list(recent.get("reportDate"))
     form_values = _list(recent.get("form"))
     documents = _list(recent.get("primaryDocument"))
+    filing_items = _list(recent.get("items"))
 
     items: list[SourceItem] = []
     for index, accession in enumerate(accession_numbers):
@@ -173,6 +230,8 @@ def _parse_submissions(
             continue
         report_date = _at(report_dates, index) or filing_date
         primary_document = _at(documents, index)
+        item_codes = [code.strip() for code in _at(filing_items, index).split(",") if code.strip()]
+        event_type = _filing_event_type(form, item_codes)
         accession_text = str(accession)
         accession_no_dash = accession_text.replace("-", "")
         normalized_cik = normalize_cik(cik)
@@ -194,7 +253,7 @@ def _parse_submissions(
                 fetched_at=fetched_at or _now_iso(),
                 summary=(
                     f"{symbol} filed {form} with the SEC on {filing_date}"
-                    f" for report date {report_date}."
+                    f" for report date {report_date}. Event: {event_type.replace('-', ' ')}."
                 ),
                 symbols=(symbol.upper(),),
                 raw={
@@ -203,6 +262,9 @@ def _parse_submissions(
                     "filing_date": filing_date,
                     "report_date": report_date,
                     "primary_document": primary_document,
+                    "item_codes": item_codes,
+                    "event_type": event_type,
+                    "event_direction": 0,
                 },
             )
         )
@@ -359,3 +421,17 @@ def _at(values: list[str], index: int) -> str:
 
 def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _filing_event_type(form: str, item_codes: list[str]) -> str:
+    if form != "8-K":
+        return "periodic-filing"
+    mapping = {
+        "1.01": "material-agreement",
+        "1.05": "cybersecurity-incident",
+        "2.01": "acquisition-disposition",
+        "2.02": "earnings-update",
+        "3.02": "financing",
+        "5.02": "management-change",
+    }
+    return next((mapping[code] for code in item_codes if code in mapping), "corporate-update")

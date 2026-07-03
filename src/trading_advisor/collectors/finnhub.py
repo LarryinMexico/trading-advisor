@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from trading_advisor.models import SourceItem
+
+FINNHUB_URL = "https://finnhub.io/api/v1"
+
+
+class FinnhubError(RuntimeError):
+    """Raised when Finnhub cannot return usable research data."""
+
+
+def parse_company_news(
+    symbol: str,
+    payload: object,
+    *,
+    fetched_at: str | None = None,
+) -> list[SourceItem]:
+    return _parse_news(payload, symbols=(symbol.strip().upper(),), fetched_at=fetched_at)
+
+
+def parse_market_news(
+    payload: object,
+    *,
+    fetched_at: str | None = None,
+) -> list[SourceItem]:
+    return _parse_news(
+        payload,
+        symbols=("SPY", "QQQ", "TLT"),
+        fetched_at=fetched_at,
+        market_context=True,
+    )
+
+
+def parse_earnings_calendar(
+    payload: object,
+    *,
+    watchlist: list[str],
+    fetched_at: str | None = None,
+) -> list[SourceItem]:
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get("earningsCalendar")
+    if not isinstance(entries, list):
+        return []
+    allowed = {symbol.strip().upper() for symbol in watchlist}
+    fetched = fetched_at or _now_iso()
+    items: list[SourceItem] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        symbol = str(entry.get("symbol", "")).strip().upper()
+        event_date = str(entry.get("date", "")).strip()
+        if symbol not in allowed or not event_date:
+            continue
+        hour = str(entry.get("hour", "")).strip().lower() or "unknown"
+        items.append(
+            SourceItem(
+                id=f"finnhub-earnings-{symbol.lower()}-{event_date}",
+                source_type="event",
+                provider="finnhub",
+                external_id=f"earnings:{symbol}:{event_date}",
+                url=None,
+                title=f"{symbol} earnings scheduled",
+                published_at=event_date,
+                fetched_at=fetched,
+                summary=f"{symbol} earnings are scheduled for {event_date} ({hour}).",
+                symbols=(symbol,),
+                raw={**entry, "event_type": "earnings"},
+            )
+        )
+    return items
+
+
+def parse_company_profile(
+    symbol: str,
+    payload: object,
+    *,
+    fetched_at: str | None = None,
+) -> SourceItem | None:
+    if not isinstance(payload, dict):
+        return None
+    market_cap = payload.get("marketCapitalization")
+    if not isinstance(market_cap, int | float) or market_cap <= 0:
+        return None
+    normalized = symbol.strip().upper()
+    fetched = fetched_at or _now_iso()
+    return SourceItem(
+        id=f"finnhub-profile-{normalized.lower()}-{fetched[:10]}",
+        source_type="fundamentals",
+        provider="finnhub",
+        external_id=f"profile:{normalized}",
+        url=payload.get("weburl") if isinstance(payload.get("weburl"), str) else None,
+        title=f"{normalized} company profile",
+        published_at=fetched[:10],
+        fetched_at=fetched,
+        summary=f"{normalized} market capitalization is ${float(market_cap):.2f}M.",
+        symbols=(normalized,),
+        raw={**payload, "market_cap_millions": float(market_cap)},
+    )
+
+
+def request_finnhub_json(
+    endpoint: str,
+    *,
+    api_key: str,
+    params: dict[str, str],
+    timeout: float = 20.0,
+) -> object:
+    if not api_key.strip():
+        raise FinnhubError("FINNHUB_API_KEY is required")
+    query = urlencode(params)
+    request = Request(
+        f"{FINNHUB_URL}/{endpoint}?{query}",
+        headers={"X-Finnhub-Token": api_key, "Accept": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise FinnhubError("Finnhub request failed") from exc
+
+
+def _parse_news(
+    payload: object,
+    *,
+    symbols: tuple[str, ...],
+    fetched_at: str | None,
+    market_context: bool = False,
+) -> list[SourceItem]:
+    if not isinstance(payload, list):
+        return []
+    fetched = fetched_at or _now_iso()
+    items: list[SourceItem] = []
+    seen: set[str] = set()
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        headline = str(entry.get("headline", "")).strip()
+        url = str(entry.get("url", "")).strip() or None
+        external_id = str(entry.get("id", "")).strip() or headline
+        dedupe_key = url or external_id
+        if not headline or dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        timestamp = entry.get("datetime")
+        published_at = _timestamp(timestamp)
+        summary = str(entry.get("summary", "")).strip()
+        items.append(
+            SourceItem(
+                id=f"finnhub-news-{external_id}",
+                source_type="news",
+                provider="finnhub",
+                external_id=external_id,
+                url=url,
+                title=headline,
+                published_at=published_at,
+                fetched_at=fetched,
+                summary=f"{headline}. {summary}" if summary else headline,
+                symbols=symbols,
+                raw={**entry, "market_context": market_context},
+            )
+        )
+    return items
+
+
+def _timestamp(value: object) -> str | None:
+    try:
+        return datetime.fromtimestamp(int(value), tz=UTC).isoformat(timespec="seconds")
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")

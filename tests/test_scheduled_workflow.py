@@ -40,11 +40,13 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     assert "steps.report_files.outputs.exists == 'true'" in text
     assert "Report files were not generated" in text
     assert "scripts/send_report_email.py" in text
+    assert "PORTFOLIO_JSON" not in text
     assert text.index("name: Check report artifact files") < text.index(
         "name: Upload report artifact"
     )
     assert text.index("name: Upload SQLite state") < text.index("name: Send report email")
     assert text.index("name: Upload report artifact") < text.index("name: Send report email")
+    assert "name: Send report email\n        if: ${{ always() }}" in text
     assert "actions: read" in text
     assert "cancel-in-progress: false" in text
 
@@ -55,6 +57,9 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     for secret_name in [
         "GROQ_API_KEY",
         "SEC_USER_AGENT",
+        "TWELVE_DATA_API_KEY",
+        "FINNHUB_API_KEY",
+        "FRED_API_KEY",
         "SMTP_USERNAME",
         "SMTP_APP_PASSWORD",
         "REPORT_EMAIL_TO",
@@ -62,7 +67,10 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
         assert f"secrets.{secret_name}" in text
     assert 'ALLOW_LIVE_API: "true"' in text
     assert 'MAX_LLM_REQUESTS_PER_RUN: "1"' in text
-    assert 'MAX_PROVIDER_REQUESTS_PER_RUN: "40"' in text
+    assert 'MAX_TWELVE_DATA_CREDITS_PER_RUN: "50"' in text
+    assert 'MAX_FINNHUB_REQUESTS_PER_RUN: "50"' in text
+    assert 'MAX_FRED_REQUESTS_PER_RUN: "15"' in text
+    assert 'MAX_SEC_REQUESTS_PER_RUN: "40"' in text
     assert "openai/gpt-oss-120b" in text
 
 
@@ -70,8 +78,7 @@ def test_scheduled_workflow_runs_daily_and_weekly_commands() -> None:
     text = WORKFLOW_PATH.read_text()
 
     assert "scripts/run_daily.py" in text
-    assert "--use-stooq-live" in text
-    assert "--use-sec-live" in text
-    assert "--use-config-rss-feeds" in text
+    assert "--use-live-data" in text
+    assert "--use-stooq-live" not in text
     assert "scripts/run_weekly.py" in text
     assert "--report-date" in text

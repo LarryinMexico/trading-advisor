@@ -1,0 +1,296 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from trading_advisor.analytics.market import compute_market_metrics, compute_market_regime
+from trading_advisor.analytics.scoring import (
+    build_strategic_signal,
+    build_tactical_signal,
+    derive_strategic_components,
+)
+from trading_advisor.collectors.live_data import market_bars_source_item
+from trading_advisor.memory.evidence import evidence_source_payload, select_evidence_for_symbol
+from trading_advisor.models import FundamentalSnapshot, MarketBar, SourceItem
+from trading_advisor.reports.builder import validate_report_payload
+from trading_advisor.settings import MarketUniverseConfig, SymbolConfig
+
+
+def build_evidence_first_payload(
+    *,
+    items: list[SourceItem],
+    bars_by_symbol: dict[str, list[MarketBar]],
+    fundamentals_by_symbol: dict[str, FundamentalSnapshot],
+    watchlist: list[str],
+    symbol_config: SymbolConfig,
+    universe: MarketUniverseConfig,
+    report_type: str,
+    report_date: str,
+    timezone: str = "Asia/Taipei",
+) -> dict[str, object]:
+    live_items = [item for item in items if item.provider not in {"fixture", "local-fixture"}]
+    market_items = [market_bars_source_item(bars) for bars in bars_by_symbol.values() if bars]
+    all_items = _dedupe_items([*live_items, *market_items])
+    benchmark = bars_by_symbol.get("SPY")
+    metrics_by_symbol: dict[str, dict[str, float | str]] = {}
+    for symbol, bars in bars_by_symbol.items():
+        try:
+            metrics_by_symbol[symbol] = compute_market_metrics(
+                bars,
+                benchmark_bars=None if symbol == "SPY" else benchmark,
+            )
+        except ValueError:
+            continue
+    vix_value, vix_change = _vix_values(all_items)
+    regime = compute_market_regime(
+        metrics_by_symbol,
+        vix_value=vix_value,
+        vix_change=vix_change,
+    )
+    rows = [
+        _ticker_row(
+            symbol=symbol,
+            items=all_items,
+            metrics=metrics_by_symbol.get(symbol),
+            fundamental=fundamentals_by_symbol.get(symbol),
+            market_regime=str(regime["label"]),
+            report_date=report_date,
+            company_name=symbol_config.company_name_by_symbol.get(symbol, symbol),
+            report_type=report_type,
+        )
+        for symbol in watchlist
+    ]
+    payload: dict[str, object] = {
+        "report_type": report_type,
+        "report_date": report_date,
+        "generated_at": datetime.now(ZoneInfo(timezone)).isoformat(timespec="seconds"),
+        "provider": {
+            "name": "evidence-first",
+            "model": "deterministic-quant-v1",
+            "live_api_enabled": True,
+        },
+        "market_overview": {
+            "regime": regime["label"],
+            "score": regime["score"],
+            "coverage": regime["coverage"],
+            "agreement": regime["agreement"],
+            "signals": regime["signals"],
+            "benchmarks": {
+                symbol: metrics_by_symbol[symbol]
+                for symbol in universe.core_symbols
+                if symbol in metrics_by_symbol
+            },
+            "sectors": {
+                symbol: metrics_by_symbol[symbol]
+                for symbol in universe.sector_symbols
+                if symbol in metrics_by_symbol
+            },
+            "macro": _macro_snapshot(all_items),
+        },
+        "warnings": _warnings(rows, regime),
+        "tickers": rows,
+        "source_catalog": [_catalog_item(item) for item in all_items],
+    }
+    validate_report_payload(payload)
+    return payload
+
+
+def _ticker_row(
+    *,
+    symbol: str,
+    items: list[SourceItem],
+    metrics: dict[str, float | str] | None,
+    fundamental: FundamentalSnapshot | None,
+    market_regime: str,
+    report_date: str,
+    company_name: str,
+    report_type: str,
+) -> dict[str, object]:
+    matches = select_evidence_for_symbol(symbol, items, max_direct=5, max_market_context=3)
+    source_ids = [match.source_item.id for match in matches]
+    evidence = [match.source_item.summary for match in matches]
+    non_market_direct = [
+        match
+        for match in matches
+        if match.relationship == "direct" and match.source_item.source_type != "market"
+    ]
+    coverage = 0.0
+    if metrics:
+        coverage += 0.8
+    if non_market_direct:
+        coverage += 0.1
+    if fundamental:
+        coverage += 0.1
+    freshness = _freshness(metrics, report_date)
+    event_score = _event_score(non_market_direct)
+    if metrics:
+        signal = build_tactical_signal(
+            symbol,
+            metrics,
+            market_regime=market_regime,
+            event_score=event_score,
+            coverage=min(1.0, coverage),
+            freshness=freshness,
+        )
+    else:
+        signal = {
+            "score": 0.0,
+            "stance": "watch",
+            "confidence": 0.0,
+            "dimensions": {},
+            "trigger_condition": "行情資料不足，無法建立觸發條件。",
+            "invalidation_condition": "行情資料不足，無法建立失效條件。",
+        }
+    tactical_stance = str(signal["stance"])
+    stance = tactical_stance
+    strategic_dimensions: dict[str, float] = {}
+    strategic_score: float | None = None
+    horizon = "swing"
+    if report_type == "weekly":
+        components, strategic_coverage = derive_strategic_components(
+            fundamental.metrics if fundamental else {},
+            tactical_score=float(signal["score"]),
+            event_score=event_score,
+            market_regime=market_regime,
+        )
+        strategic = build_strategic_signal(
+            symbol,
+            components,
+            coverage=strategic_coverage,
+            freshness=freshness,
+        )
+        stance = str(strategic["stance"])
+        strategic_score = float(strategic["score"])
+        strategic_dimensions = dict(strategic["dimensions"])
+        signal = {**signal, "score": strategic["score"], "confidence": strategic["confidence"]}
+        horizon = "long-term"
+    rationale = (
+        f"量化分數 {float(signal['score']):.1f}，市場環境為 {market_regime}；"
+        f"資料覆蓋率 {min(1.0, coverage):.0%}。"
+    )
+    risks = ["訊號可能因市場環境或新事件快速改變。"]
+    if freshness < 1:
+        risks.append("行情新鮮度不足，判斷可信度已下調。")
+    if not non_market_direct:
+        risks.append("目前缺少高相關個股事件或新聞證據。")
+    return {
+        "symbol": symbol,
+        "company_name": company_name,
+        "stance": stance,
+        "quant_stance": stance,
+        "horizon": horizon,
+        "score": signal["score"],
+        "confidence": signal["confidence"],
+        "coverage": round(min(1.0, coverage), 2),
+        "rationale": rationale,
+        "evidence": evidence,
+        "evidence_sources": [evidence_source_payload(match) for match in matches],
+        "risks": risks,
+        "source_ids": source_ids,
+        "market_metrics": metrics or {},
+        "fundamentals": fundamental.metrics if fundamental else {},
+        "fundamental_period_end": fundamental.period_end if fundamental else None,
+        "fundamental_period_type": fundamental.period_type if fundamental else "unavailable",
+        "fundamental_taxonomy": fundamental.taxonomy if fundamental else None,
+        "trigger_condition": signal["trigger_condition"],
+        "invalidation_condition": signal["invalidation_condition"],
+        "score_dimensions": signal["dimensions"],
+        "tactical_stance": tactical_stance,
+        "strategic_score": strategic_score,
+        "strategic_score_dimensions": strategic_dimensions,
+    }
+
+
+def _event_score(matches: list[object]) -> float:
+    directions: list[float] = []
+    for match in matches:
+        source_item = getattr(match, "source_item", None)
+        raw = getattr(source_item, "raw", {})
+        direction = raw.get("event_direction") if isinstance(raw, dict) else None
+        if isinstance(direction, int | float):
+            directions.append(max(-1.0, min(1.0, float(direction))) * 100)
+    return sum(directions) / len(directions) if directions else 0.0
+
+
+def _freshness(metrics: dict[str, float | str] | None, report_date: str) -> float:
+    if not metrics or not metrics.get("latest_date"):
+        return 0.0
+    try:
+        age = (
+            date.fromisoformat(report_date) - date.fromisoformat(str(metrics["latest_date"]))
+        ).days
+    except ValueError:
+        return 0.0
+    return 1.0 if age <= 4 else 0.5 if age <= 7 else 0.25
+
+
+def _vix_values(items: list[SourceItem]) -> tuple[float | None, float | None]:
+    item = next(
+        (
+            source
+            for source in items
+            if source.provider == "fred" and source.external_id == "VIXCLS"
+        ),
+        None,
+    )
+    if item is None:
+        return None, None
+    latest = item.raw.get("latest_value")
+    change = item.raw.get("change")
+    return (
+        float(latest) if isinstance(latest, int | float) else None,
+        float(change) if isinstance(change, int | float) else None,
+    )
+
+
+def _catalog_item(item: SourceItem) -> dict[str, object]:
+    return {
+        "id": item.id,
+        "provider": item.provider,
+        "source_type": item.source_type,
+        "title": item.title,
+        "summary": item.summary,
+        "url": item.url,
+        "published_at": item.published_at,
+        "symbols": list(item.symbols),
+        "causal_link_explicit": item.raw.get("causal_link_explicit") is True,
+    }
+
+
+def _dedupe_items(items: list[SourceItem]) -> list[SourceItem]:
+    unique: dict[str, SourceItem] = {}
+    for item in items:
+        if item.url:
+            key = item.url
+        elif item.external_id:
+            key = f"{item.provider}:{item.external_id}"
+        else:
+            key = item.id
+        unique[key] = item
+    return sorted(
+        unique.values(), key=lambda item: (item.published_at or "", item.id), reverse=True
+    )
+
+
+def _warnings(rows: list[dict[str, object]], regime: dict[str, object]) -> list[str]:
+    warnings = ["本報告為研究用途，不包含交易執行、部位大小或資產配置。"]
+    missing = [row["symbol"] for row in rows if not row["market_metrics"]]
+    if missing:
+        warnings.append("缺少有效行情：" + ", ".join(str(symbol) for symbol in missing) + "。")
+    if float(regime["coverage"]) < 1:
+        warnings.append("市場環境指標覆蓋不完整。")
+    return warnings
+
+
+def _macro_snapshot(items: list[SourceItem]) -> dict[str, dict[str, object]]:
+    result: dict[str, dict[str, object]] = {}
+    for item in items:
+        if item.provider != "fred" or not item.external_id:
+            continue
+        result[item.external_id] = {
+            "value": item.raw.get("latest_value"),
+            "change": item.raw.get("change"),
+            "date": item.published_at,
+            "source_id": item.id,
+        }
+    return result

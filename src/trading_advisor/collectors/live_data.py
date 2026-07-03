@@ -1,0 +1,457 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+
+from trading_advisor.analytics.fundamentals import enrich_snapshot_valuation
+from trading_advisor.collectors.bls import parse_bls_calendar, request_bls_calendar
+from trading_advisor.collectors.finnhub import (
+    FinnhubError,
+    parse_company_news,
+    parse_company_profile,
+    parse_earnings_calendar,
+    parse_market_news,
+    request_finnhub_json,
+)
+from trading_advisor.collectors.fred import (
+    FredError,
+    parse_fred_observations,
+    request_fred_observations,
+)
+from trading_advisor.collectors.sec import SecConfigError, collect_sec_live_result
+from trading_advisor.collectors.twelve_data import (
+    ProviderBudgetError,
+    TwelveDataError,
+    collect_twelve_data_bars,
+)
+from trading_advisor.collectors.yahoo import collect_yahoo_bars
+from trading_advisor.models import FundamentalSnapshot, MarketBar, ProviderRun, SourceItem
+from trading_advisor.settings import MarketUniverseConfig, SymbolConfig
+
+
+@dataclass(frozen=True)
+class MarketCollectionResult:
+    bars_by_symbol: dict[str, list[MarketBar]]
+    items: list[SourceItem]
+    health: ProviderRun
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class ResearchCollectionResult:
+    items: list[SourceItem]
+    bars_by_symbol: dict[str, list[MarketBar]]
+    fundamentals_by_symbol: dict[str, FundamentalSnapshot]
+    health: list[ProviderRun]
+    warnings: list[str]
+
+
+def collect_market_data(
+    symbols: list[str],
+    *,
+    report_date: str,
+    api_key: str,
+    max_credits: int,
+) -> MarketCollectionResult:
+    normalized = list(dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip()))
+    warnings: list[str] = []
+    try:
+        bars_by_symbol = collect_twelve_data_bars(
+            normalized,
+            api_key=api_key,
+            max_credits=max_credits,
+        )
+    except (TwelveDataError, ProviderBudgetError):
+        warning = "Twelve Data is unavailable; bulk Yahoo fallback is disabled."
+        return MarketCollectionResult(
+            bars_by_symbol={},
+            items=[],
+            health=ProviderRun(
+                run_id=f"{report_date}-daily",
+                provider="market-data",
+                status="unavailable",
+                requests_used=0,
+                expected_count=len(normalized),
+                succeeded_count=0,
+                fallback_count=0,
+                latest_data_at=None,
+                warning=warning,
+            ),
+            warnings=[warning],
+        )
+    fallback_count = 0
+    for symbol in normalized:
+        if symbol in bars_by_symbol:
+            continue
+        try:
+            fallback = collect_yahoo_bars(symbol)
+        except (OSError, TimeoutError, ValueError):
+            warnings.append(f"Market data unavailable for {symbol}.")
+            continue
+        bars_by_symbol[symbol] = fallback
+        fallback_count += 1
+    items = [
+        market_bars_source_item(bars)
+        for symbol in normalized
+        if (bars := bars_by_symbol.get(symbol))
+    ]
+    latest_data_at = max((bars[-1].date for bars in bars_by_symbol.values() if bars), default=None)
+    status = "ok" if len(bars_by_symbol) == len(normalized) else "partial"
+    health = ProviderRun(
+        run_id=f"{report_date}-daily",
+        provider="market-data",
+        status=status,
+        requests_used=(len(normalized) + 7) // 8 + fallback_count,
+        expected_count=len(normalized),
+        succeeded_count=len(bars_by_symbol),
+        fallback_count=fallback_count,
+        latest_data_at=latest_data_at,
+        warning="; ".join(warnings) or None,
+    )
+    return MarketCollectionResult(
+        bars_by_symbol=bars_by_symbol,
+        items=items,
+        health=health,
+        warnings=warnings,
+    )
+
+
+def collect_research_data(
+    *,
+    watchlist: list[str],
+    symbol_config: SymbolConfig,
+    universe: MarketUniverseConfig,
+    report_date: str,
+    cached_market_caps: dict[str, float] | None = None,
+    cached_fundamentals: dict[str, FundamentalSnapshot] | None = None,
+) -> ResearchCollectionResult:
+    market_symbols = list(dict.fromkeys([*watchlist, *universe.all_symbols]))
+    market = collect_market_data(
+        market_symbols,
+        report_date=report_date,
+        api_key=os.environ.get("TWELVE_DATA_API_KEY", ""),
+        max_credits=_env_budget("MAX_TWELVE_DATA_CREDITS_PER_RUN", 0),
+    )
+    items = list(market.items)
+    warnings = list(market.warnings)
+    health = [market.health]
+
+    finnhub_items, market_caps, finnhub_health, finnhub_warnings = _collect_finnhub(
+        watchlist,
+        report_date=report_date,
+        cached_market_caps=cached_market_caps or {},
+    )
+    items.extend(finnhub_items)
+    warnings.extend(finnhub_warnings)
+    health.append(finnhub_health)
+
+    sec_items, snapshots, sec_health, sec_warnings = _collect_sec(
+        watchlist,
+        symbol_config=symbol_config,
+        report_date=report_date,
+        cached_fundamentals=cached_fundamentals or {},
+    )
+    items.extend(sec_items)
+    warnings.extend(sec_warnings)
+    health.append(sec_health)
+    fundamentals = {
+        snapshot.symbol: enrich_snapshot_valuation(
+            snapshot,
+            market_cap_millions=market_caps.get(snapshot.symbol),
+        )
+        for snapshot in snapshots
+    }
+
+    fred_items, fred_health, fred_warnings = _collect_fred(
+        universe,
+        report_date=report_date,
+    )
+    items.extend(fred_items)
+    warnings.extend(fred_warnings)
+    health.append(fred_health)
+
+    bls_items, bls_health, bls_warnings = _collect_bls(report_date=report_date)
+    items.extend(bls_items)
+    warnings.extend(bls_warnings)
+    health.append(bls_health)
+    return ResearchCollectionResult(
+        items=items,
+        bars_by_symbol=market.bars_by_symbol,
+        fundamentals_by_symbol=fundamentals,
+        health=health,
+        warnings=warnings,
+    )
+
+
+def market_bars_source_item(bars: list[MarketBar]) -> SourceItem:
+    ordered = sorted(bars, key=lambda bar: bar.date)
+    if not ordered:
+        raise ValueError("market bars are required")
+    latest = ordered[-1]
+    previous = ordered[-2] if len(ordered) > 1 else latest
+    change = ((latest.close / previous.close) - 1) * 100 if previous.close else 0.0
+    direction = "上漲" if change > 0 else "下跌" if change < 0 else "持平"
+    return SourceItem(
+        id=f"market-{latest.provider}-{latest.symbol.lower()}-{latest.date}",
+        source_type="market",
+        provider=latest.provider,
+        external_id=latest.symbol,
+        url=None,
+        title=f"{latest.symbol} daily market data",
+        published_at=latest.date,
+        fetched_at=latest.fetched_at or datetime.now().astimezone().isoformat(timespec="seconds"),
+        summary=(
+            f"{latest.symbol} 於 {latest.date} 收在 {latest.close:.2f}，"
+            f"較前一交易日{direction} {abs(change):.2f}%。"
+        ),
+        symbols=(latest.symbol,),
+        raw={
+            "latest_close": latest.close,
+            "previous_close": previous.close,
+            "change_pct": change,
+            "provider": latest.provider,
+        },
+    )
+
+
+def _collect_finnhub(
+    watchlist: list[str],
+    *,
+    report_date: str,
+    cached_market_caps: dict[str, float],
+) -> tuple[list[SourceItem], dict[str, float], ProviderRun, list[str]]:
+    api_key = os.environ.get("FINNHUB_API_KEY", "")
+    budget = _env_budget("MAX_FINNHUB_REQUESTS_PER_RUN", 0)
+    report_day = date.fromisoformat(report_date)
+    date_from = (report_day - timedelta(days=3)).isoformat()
+    date_to = report_day.isoformat()
+    items: list[SourceItem] = []
+    market_caps: dict[str, float] = dict(cached_market_caps)
+    warnings: list[str] = []
+    requests_used = 0
+    succeeded = 0
+
+    def request(endpoint: str, params: dict[str, str]) -> object | None:
+        nonlocal requests_used, succeeded
+        if not api_key or requests_used >= budget:
+            return None
+        requests_used += 1
+        try:
+            payload = request_finnhub_json(endpoint, api_key=api_key, params=params)
+        except FinnhubError:
+            return None
+        succeeded += 1
+        return payload
+
+    for symbol in watchlist:
+        payload = request(
+            "company-news",
+            {"symbol": symbol, "from": date_from, "to": date_to},
+        )
+        if payload is not None:
+            items.extend(parse_company_news(symbol, payload))
+    market_news = request("news", {"category": "general"})
+    if market_news is not None:
+        items.extend(parse_market_news(market_news))
+    earnings = request(
+        "calendar/earnings",
+        {"from": report_date, "to": (report_day + timedelta(days=30)).isoformat()},
+    )
+    if earnings is not None:
+        items.extend(parse_earnings_calendar(earnings, watchlist=watchlist))
+    for symbol in watchlist:
+        if symbol in market_caps:
+            continue
+        profile = request("stock/profile2", {"symbol": symbol})
+        if profile is None:
+            continue
+        item = parse_company_profile(symbol, profile)
+        if item is not None:
+            items.append(item)
+            market_cap = item.raw.get("market_cap_millions")
+            if isinstance(market_cap, int | float):
+                market_caps[symbol] = float(market_cap)
+    expected = len(watchlist) * 2 + 2
+    covered = succeeded + len(set(watchlist).intersection(cached_market_caps))
+    if not api_key:
+        warnings.append("Finnhub is not configured.")
+    elif budget < expected:
+        warnings.append("Finnhub request budget is below full coverage.")
+    status = "ok" if covered == expected else "partial" if covered else "unavailable"
+    health = ProviderRun(
+        run_id=f"{report_date}-daily",
+        provider="finnhub",
+        status=status,
+        requests_used=requests_used,
+        expected_count=expected,
+        succeeded_count=covered,
+        fallback_count=0,
+        latest_data_at=report_date if succeeded else None,
+        warning="; ".join(warnings) or None,
+    )
+    return items, market_caps, health, warnings
+
+
+def _collect_sec(
+    watchlist: list[str],
+    *,
+    symbol_config: SymbolConfig,
+    report_date: str,
+    cached_fundamentals: dict[str, FundamentalSnapshot],
+) -> tuple[list[SourceItem], list[FundamentalSnapshot], ProviderRun, list[str]]:
+    budget = _env_budget("MAX_SEC_REQUESTS_PER_RUN", 0)
+    requests_used = 0
+    succeeded = 0
+    items: list[SourceItem] = []
+    snapshots: list[FundamentalSnapshot] = []
+    warnings: list[str] = []
+    for symbol in watchlist:
+        cik = symbol_config.cik_by_symbol.get(symbol)
+        if not cik:
+            warnings.append(f"SEC CIK missing for {symbol}.")
+            continue
+        configured_companyfacts = symbol_config.sec_companyfacts_by_symbol.get(symbol, True)
+        cached_snapshot = cached_fundamentals.get(symbol)
+        include_companyfacts = configured_companyfacts and not _snapshot_is_fresh(
+            cached_snapshot,
+            report_date=report_date,
+        )
+        needed = 2 if include_companyfacts else 1
+        if requests_used + needed > budget:
+            warnings.append("SEC request budget reached before full coverage.")
+            break
+        requests_used += needed
+        try:
+            result = collect_sec_live_result(
+                symbol=symbol,
+                cik=cik,
+                forms=symbol_config.sec_forms_by_symbol.get(symbol, ("10-K", "10-Q", "8-K")),
+                lookback_days=30,
+                as_of_date=report_date,
+                include_companyfacts=include_companyfacts,
+            )
+        except SecConfigError:
+            warnings.append(f"SEC data unavailable for {symbol}.")
+            continue
+        items.extend(result.items)
+        if result.fundamentals:
+            snapshots.extend(result.fundamentals)
+        elif cached_snapshot is not None:
+            snapshots.append(cached_snapshot)
+        warnings.extend(result.warnings)
+        if not any(warning.endswith(f"{symbol}.") for warning in result.warnings):
+            succeeded += 1
+    status = "ok" if succeeded == len(watchlist) else "partial" if succeeded else "unavailable"
+    health = ProviderRun(
+        run_id=f"{report_date}-daily",
+        provider="sec",
+        status=status,
+        requests_used=requests_used,
+        expected_count=len(watchlist),
+        succeeded_count=succeeded,
+        fallback_count=0,
+        latest_data_at=report_date if succeeded else None,
+        warning="; ".join(warnings) or None,
+    )
+    return items, snapshots, health, warnings
+
+
+def _collect_fred(
+    universe: MarketUniverseConfig,
+    *,
+    report_date: str,
+) -> tuple[list[SourceItem], ProviderRun, list[str]]:
+    api_key = os.environ.get("FRED_API_KEY", "")
+    budget = _env_budget("MAX_FRED_REQUESTS_PER_RUN", 0)
+    items: list[SourceItem] = []
+    warnings: list[str] = []
+    requests_used = 0
+    for series_id, series_name in universe.fred_series.items():
+        if not api_key or requests_used >= budget:
+            break
+        requests_used += 1
+        try:
+            payload = request_fred_observations(series_id, api_key=api_key)
+            items.append(parse_fred_observations(series_id, series_name, payload))
+        except FredError:
+            warnings.append(f"FRED series unavailable: {series_id}.")
+    expected = len(universe.fred_series)
+    if not api_key:
+        warnings.append("FRED is not configured.")
+    elif budget < expected:
+        warnings.append("FRED request budget is below full coverage.")
+    status = "ok" if len(items) == expected else "partial" if items else "unavailable"
+    latest = max((item.published_at or "" for item in items), default=None)
+    return (
+        items,
+        ProviderRun(
+            run_id=f"{report_date}-daily",
+            provider="fred",
+            status=status,
+            requests_used=requests_used,
+            expected_count=expected,
+            succeeded_count=len(items),
+            fallback_count=0,
+            latest_data_at=latest,
+            warning="; ".join(warnings) or None,
+        ),
+        warnings,
+    )
+
+
+def _collect_bls(
+    *,
+    report_date: str,
+) -> tuple[list[SourceItem], ProviderRun, list[str]]:
+    report_day = date.fromisoformat(report_date)
+    warnings: list[str] = []
+    try:
+        text = request_bls_calendar()
+        items = parse_bls_calendar(
+            text,
+            window_start=report_date,
+            window_end=(report_day + timedelta(days=7)).isoformat(),
+        )
+        status = "ok"
+        succeeded = 1
+    except OSError:
+        items = []
+        status = "unavailable"
+        succeeded = 0
+        warnings.append("BLS calendar is unavailable.")
+    return (
+        items,
+        ProviderRun(
+            run_id=f"{report_date}-daily",
+            provider="bls",
+            status=status,
+            requests_used=1,
+            expected_count=1,
+            succeeded_count=succeeded,
+            fallback_count=0,
+            latest_data_at=report_date if succeeded else None,
+            warning="; ".join(warnings) or None,
+        ),
+        warnings,
+    )
+
+
+def _env_budget(name: str, default: int) -> int:
+    value = os.environ.get(name, "").strip()
+    return int(value) if value else default
+
+
+def _snapshot_is_fresh(
+    snapshot: FundamentalSnapshot | None,
+    *,
+    report_date: str,
+    ttl_days: int = 7,
+) -> bool:
+    if snapshot is None:
+        return False
+    try:
+        created = datetime.fromisoformat(snapshot.created_at.replace("Z", "+00:00")).date()
+        return 0 <= (date.fromisoformat(report_date) - created).days <= ttl_days
+    except ValueError:
+        return False

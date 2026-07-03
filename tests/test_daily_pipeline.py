@@ -3,8 +3,10 @@ from pathlib import Path
 import pytest
 
 import trading_advisor.pipelines.daily_report as daily_report
+from trading_advisor.collectors.sec import SecSourceResult
 from trading_advisor.models import SourceItem
 from trading_advisor.pipelines.daily_report import run_daily_report
+from trading_advisor.settings import load_symbol_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,6 +34,49 @@ def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:
     assert 'class="watchlist-table"' in html
     assert result.synthesis_status is not None
     assert result.synthesis_status.startswith("Synthesis provider=")
+
+
+def test_daily_report_does_not_load_package_fixtures_without_explicit_path(
+    tmp_path: Path,
+) -> None:
+    result = run_daily_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-09",
+    )
+
+    json_text = result.json_path.read_text()
+
+    assert '"provider": "local-fixture"' not in json_text
+    assert "fixture-spy-macro" not in json_text
+
+
+def test_sec_pipeline_uses_symbol_specific_forms_and_companyfacts_capability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    def fake_collect(**kwargs: object) -> SecSourceResult:
+        seen.append(kwargs)
+        return SecSourceResult(items=[], warnings=[])
+
+    monkeypatch.setattr(daily_report, "collect_sec_live_result", fake_collect)
+    symbol_config = load_symbol_config(ROOT / "config/symbols.yml")
+
+    items, warnings = daily_report._collect_sec_live_items(
+        watchlist=["SPY", "NBIS"],
+        symbol_config=symbol_config,
+        lookback_days=30,
+        report_date="2026-06-09",
+    )
+
+    assert items == []
+    assert warnings == []
+    assert seen[0]["include_companyfacts"] is False
+    assert seen[0]["forms"] == ("10-K", "10-Q", "8-K")
+    assert seen[1]["include_companyfacts"] is True
+    assert seen[1]["forms"] == ("20-F", "6-K")
 
 
 def test_daily_report_pipeline_can_include_stooq_csv_evidence(tmp_path: Path) -> None:

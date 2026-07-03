@@ -2,6 +2,7 @@ from pathlib import Path
 
 from trading_advisor.settings import (
     load_env_file,
+    load_market_universe_config,
     load_provider_config,
     load_report_config,
     load_rss_feed_config,
@@ -62,16 +63,39 @@ def test_symbol_config_loads_aliases_for_rss_tagging() -> None:
     assert "Nebius Group" in symbols.aliases_by_symbol["NBIS"]
     assert "NVIDIA" in symbols.aliases_by_symbol["NVDA"]
     assert symbols.cik_by_symbol["MSFT"] == "0000789019"
+    assert symbols.asset_type_by_symbol["SPY"] == "etf"
+    assert symbols.sec_companyfacts_by_symbol["SPY"] is False
+    assert symbols.sec_forms_by_symbol["NBIS"] == ("20-F", "6-K")
+    assert symbols.sector_by_symbol["NVDA"] == "technology"
 
 
 def test_rss_feed_config_contains_vetted_opt_in_sources() -> None:
     feeds = load_rss_feed_config(ROOT / "config/rss_feeds.yml")
 
     assert [feed.name for feed in feeds.feeds] == [
-        "federal-reserve-press",
+        "federal-reserve-monetary-policy",
         "cnbc-markets",
     ]
     assert all(feed.enabled for feed in feeds.feeds)
+
+
+def test_market_universe_config_separates_core_and_sector_proxies() -> None:
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+
+    assert universe.core_symbols == (
+        "SPY",
+        "QQQ",
+        "IWM",
+        "RSP",
+        "TLT",
+        "HYG",
+        "LQD",
+        "GLD",
+        "USO",
+        "UUP",
+    )
+    assert "XLK" in universe.sector_symbols
+    assert universe.fred_series["DGS10"] == "10-Year Treasury Yield"
 
 
 def test_rss_feed_config_supports_structured_feeds(tmp_path: Path) -> None:

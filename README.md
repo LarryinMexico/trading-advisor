@@ -2,15 +2,18 @@
 
 Local-first decision-support research system for a user-defined US stock watchlist.
 
-The V0 milestone builds the harness, schema, fixture-driven sample report, and tests.
-It does not require OpenAI API keys, Codex Automation, broker APIs, or paid infrastructure.
+Phase 9 builds an evidence-first daily and weekly research workflow with deterministic market
+analytics, cited Groq synthesis, watchlist-wide risk analysis, and scheduled Gmail delivery. It does
+not use OpenAI API keys, Codex Automation, broker APIs, or paid infrastructure.
 
 ## Scope
 
 - Produces HTML and JSON research report files.
 - Supports evidence-backed `buy`, `hold`, `sell`, and `watch` stances.
 - Uses SQLite + FTS5 for local retrieval.
-- Keeps providers configurable and starts with fixtures before live APIs.
+- Uses Twelve Data, Finnhub, FRED, SEC, official calendars/RSS, and Yahoo fallback only when
+  live access is explicitly enabled.
+- Emails a self-contained Traditional Chinese report with no attachments.
 
 ## Non-goals
 
@@ -30,35 +33,33 @@ uv sync --all-extras --dev
 uv run pytest -q
 uv run ruff check .
 uv run python -m trading_advisor.pipelines.sample_report
-uv run python -m trading_advisor.pipelines.daily_report
-uv run python -m trading_advisor.pipelines.daily_report --stooq-csv-dir tests/fixtures/stooq
-uv run python -m trading_advisor.pipelines.daily_report --rss-xml-path tests/fixtures/rss/market_news.xml
-uv run python -m trading_advisor.pipelines.daily_report --use-llm --llm-provider groq --llm-model <model>
-uv run python scripts/run_daily.py --use-llm --llm-provider groq --llm-model <model>
-uv run python -m trading_advisor.pipelines.weekly_report --report-date 2026-06-25
-uv run python scripts/run_weekly.py --use-llm --llm-provider groq --llm-model <model>
-uv run python scripts/check_rss_feeds.py
-uv run python scripts/check_groq_models.py
-uv run python scripts/report_status.py output/<date>-daily-report.json
+uv run python scripts/check_live_sources.py --all
+uv run python scripts/run_daily.py --use-live-data --use-llm --llm-provider groq \
+  --llm-model openai/gpt-oss-120b
+uv run python scripts/run_weekly.py --use-llm --llm-provider groq \
+  --llm-model openai/gpt-oss-120b
 ```
 
-The sample and daily report commands write JSON and HTML outputs to `output/` and use fixture
-data only.
-The daily report is watchlist-driven, so tickers with no fixture evidence are retained and
-marked `watch` with missing-data warnings.
+Report commands write redacted JSON and HTML diagnostics to `output/`. Fixtures are loaded only
+when an explicit fixture path is supplied and are prohibited from scheduled live email.
+The daily report retains every configured ticker and forces insufficient or stale coverage to
+`watch`.
 Report JSON includes `evidence_sources` so each row records whether a source is direct ticker
 evidence or market context.
 Each evidence source also carries score breakdown fields for relationship, relevance, freshness,
 and source quality.
 Repeated sources are deduplicated before rendering, and weak market context can be filtered by
 score threshold.
-Daily report JSON also includes a `synthesis` section. By default it is generated locally and
-deterministically, so no API key is required.
+Live report JSON includes deterministic market regime, technical metrics, aligned fundamentals,
+quant scores, source catalog, provider health, and strict-schema Groq synthesis. Groq may add a
+second opinion but cannot change quant scores, quant stances, source attribution, or market data.
 
 ## Configuration
 
 - `config/watchlist.yml` is intentionally user-owned and should not be hardcoded in Python.
-- `config/symbols.yml` configures company names, ticker aliases, and SEC CIKs.
+- `config/symbols.yml` configures company names, ticker aliases, sector, asset type, SEC CIK,
+  forms, and companyfacts eligibility.
+- `config/market_universe.yml` configures cross-asset, sector, and FRED regime inputs.
 - `config/rss_feeds.yml` configures optional live RSS feed URLs.
 - `config/providers.yml` configures free-tier or local-first providers.
 - `config/report.yml` configures report output defaults.
@@ -68,33 +69,16 @@ The V0 watchlist is US-listed and research-oriented. It includes `NBIS` for Nebi
 
 ## Data Sources
 
-V0 starts offline and fixture-driven. The first keyless live-data adapter is Stooq daily CSV:
+- Twelve Data: primary 120-session daily OHLCV, rate-limited to 8 credits/minute.
+- Yahoo chart: missing-symbol fallback only. Stooq is not used by the Phase 9 live path.
+- Finnhub: company news, general market news, earnings calendar, and seven-day profile cache.
+- FRED: rates, curve, credit spread, volatility, inflation, and labor indicators.
+- SEC EDGAR: daily submissions; companyfacts only for eligible equities/ADRs and cached for seven
+  days. ETFs never request companyfacts.
+- BLS calendar and Federal Reserve Monetary Policy RSS: official macro events and policy news.
+- CNBC Markets RSS: fallback news that still requires ticker or configured alias matching.
 
-- `--stooq-csv-dir <dir>` loads local Stooq-style CSV files for deterministic testing.
-- `--use-stooq-live` opts into live Stooq CSV downloads.
-- When Stooq is blocked by browser verification, the live pipeline attempts a no-key Yahoo chart
-  fallback for the same market-data slot.
-- Live Stooq access is disabled unless the command flag is provided.
-
-RSS is the first keyless text evidence adapter:
-
-- `--rss-xml-path <file>` loads local RSS XML for deterministic testing.
-- `--rss-url <url>` opts into live RSS downloads for one feed.
-- `config/rss_feeds.yml` can hold a persistent list of RSS URLs.
-- `--use-config-rss-feeds` opts into the URLs stored in `config/rss_feeds.yml`.
-- Configured RSS feeds are not fetched by the default command.
-- RSS items are retained only when they mention configured watchlist tickers or known aliases.
-  Aliases come from `config/symbols.yml`.
-- Federal Reserve macro items without ticker matches become SPY/QQQ/TLT market context.
-- The configured Fed and CNBC feeds are enabled, but still require
-  `--use-config-rss-feeds` before any network request.
-
-SEC EDGAR is the first keyless filings/fundamentals adapter:
-
-- `--use-sec-live` opts into live SEC submissions and companyfacts requests.
-- `SEC_USER_AGENT` must be set before live SEC access.
-- `MAX_PROVIDER_REQUESTS_PER_RUN` must be at least `2` before live SEC access.
-- `--sec-lookback-days` and `--sec-forms` control recent filing evidence.
+No live provider is called unless `--use-live-data` or a source-specific opt-in flag is passed.
 
 ## Weekly Report
 
@@ -111,9 +95,13 @@ uv run python scripts/run_weekly.py \
 
 ## Email And Scheduling
 
-Daily and weekly reports can be sent through Gmail SMTP with a concise HTML digest as the message
-body. The full HTML report and JSON report are attached. Email delivery requires a live Groq
-synthesis and a ready report; fallback reports are not sent.
+Daily and weekly reports can be sent through Gmail SMTP as self-contained Traditional Chinese
+HTML email. No HTML or JSON attachment is sent. The email covers the configured watchlist and does
+not require or process private holdings, quantities, cost basis, market value, or P&L.
+
+Email readiness requires complete/fresh watchlist and market-universe data, zero fixture
+evidence, and valid cited Groq synthesis. Failure sends a sanitized data-quality alert instead of
+investment conclusions.
 
 GitHub Actions runs:
 
@@ -134,8 +122,9 @@ External LLM synthesis is opt-in and guarded by `config/providers.yml`:
 - `--llm-provider` may be `groq`, `gemini`, or `ollama`.
 - `--llm-model` must be provided unless `LLM_MODEL_REPORT` is set.
 
-If the provider is disabled, missing credentials, unavailable, or returns invalid JSON, the
-pipeline falls back to local deterministic synthesis and still writes JSON and HTML.
+If the provider is disabled, unavailable, or returns invalid JSON, the pipeline still writes
+diagnostic JSON/HTML with deterministic fallback, but the readiness gate blocks the investment
+email.
 
 Use `scripts/report_status.py` to inspect whether synthesis came from Groq or fallback:
 
@@ -149,14 +138,9 @@ Groq model checks can be run locally with:
 uv run python scripts/check_groq_models.py
 ```
 
-Current working Groq candidates for report synthesis include:
-
-- `openai/gpt-oss-120b`
-- `llama-3.3-70b-versatile`
-- `openai/gpt-oss-20b`
-- `llama-3.1-8b-instant`
-- `qwen/qwen3-32b`
-- `meta-llama/llama-4-scout-17b-16e-instruct`
+The scheduled workflow uses `openai/gpt-oss-120b` through Groq free-tier access. Model
+availability remains provider-controlled; `scripts/check_groq_models.py` verifies the current
+key before use.
 
 ## Agent-local Guidance
 

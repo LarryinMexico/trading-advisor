@@ -1,0 +1,99 @@
+from datetime import date
+
+from trading_advisor.collectors.live_data import _snapshot_is_fresh, collect_market_data
+from trading_advisor.collectors.twelve_data import TwelveDataError
+from trading_advisor.models import FundamentalSnapshot, MarketBar
+
+
+def test_market_collection_uses_yahoo_only_for_missing_twelve_data_symbols(
+    monkeypatch,
+) -> None:
+    def fake_twelve(symbols, **_kwargs):
+        return {"SPY": _bars("SPY", "twelve-data")}
+
+    yahoo_calls: list[str] = []
+
+    def fake_yahoo(symbol):
+        yahoo_calls.append(symbol)
+        return _bars(symbol, "yahoo")
+
+    monkeypatch.setattr(
+        "trading_advisor.collectors.live_data.collect_twelve_data_bars", fake_twelve
+    )
+    monkeypatch.setattr("trading_advisor.collectors.live_data.collect_yahoo_bars", fake_yahoo)
+
+    result = collect_market_data(
+        ["SPY", "QQQ"],
+        report_date="2026-07-01",
+        api_key="key",
+        max_credits=10,
+    )
+
+    assert set(result.bars_by_symbol) == {"SPY", "QQQ"}
+    assert yahoo_calls == ["QQQ"]
+    assert result.health.provider == "market-data"
+    assert result.health.succeeded_count == 2
+    assert result.health.fallback_count == 1
+    assert {item.provider for item in result.items} == {"twelve-data", "yahoo"}
+
+
+def test_sec_fundamental_snapshot_cache_expires_after_seven_days() -> None:
+    snapshot = FundamentalSnapshot(
+        id="fundamental-msft-2026-03-31",
+        symbol="MSFT",
+        period_end="2026-03-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={},
+        source_item_id=None,
+        created_at="2026-07-01T08:00:00+08:00",
+    )
+
+    assert _snapshot_is_fresh(snapshot, report_date="2026-07-08") is True
+    assert _snapshot_is_fresh(snapshot, report_date="2026-07-09") is False
+
+
+def test_market_collection_does_not_bulk_fallback_when_primary_is_down(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "trading_advisor.collectors.live_data.collect_twelve_data_bars",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(TwelveDataError("down")),
+    )
+    yahoo_calls: list[str] = []
+    monkeypatch.setattr(
+        "trading_advisor.collectors.live_data.collect_yahoo_bars",
+        lambda symbol: yahoo_calls.append(symbol),
+    )
+
+    result = collect_market_data(
+        ["SPY", "QQQ"],
+        report_date="2026-07-01",
+        api_key="key",
+        max_credits=10,
+    )
+
+    assert result.bars_by_symbol == {}
+    assert result.health.status == "unavailable"
+    assert yahoo_calls == []
+
+
+def _bars(symbol: str, provider: str) -> list[MarketBar]:
+    bars = []
+    for index in range(60):
+        close = 100 + index
+        bars.append(
+            MarketBar(
+                symbol=symbol,
+                date=date(2026, 4, 1).fromordinal(date(2026, 4, 1).toordinal() + index).isoformat(),
+                open=close - 1,
+                high=close + 1,
+                low=close - 2,
+                close=close,
+                volume=1_000_000,
+                provider=provider,
+                fetched_at="2026-07-01T08:00:00+08:00",
+            )
+        )
+    return bars

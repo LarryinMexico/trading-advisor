@@ -8,12 +8,16 @@ from trading_advisor.db import (
     connect_database,
     initialize_database,
     insert_report,
+    load_latest_fundamental_snapshot,
     load_latest_report_payload,
+    load_market_bars,
     load_source_items_for_window,
 )
+from trading_advisor.llm.investment_synthesis import add_investment_synthesis_to_payload
 from trading_advisor.llm.synthesis import add_synthesis_to_payload
 from trading_advisor.models import PipelineResult
 from trading_advisor.reports.builder import build_watchlist_report_payload
+from trading_advisor.reports.evidence_first import build_evidence_first_payload
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
@@ -21,7 +25,9 @@ from trading_advisor.reports.status import synthesis_status_line
 from trading_advisor.reports.weekly import add_weekly_comparison
 from trading_advisor.settings import (
     load_env_file,
+    load_market_universe_config,
     load_provider_config,
+    load_symbol_config,
     load_watchlist,
 )
 
@@ -32,6 +38,8 @@ def run_weekly_report(
     *,
     watchlist_path: Path = Path("config/watchlist.yml"),
     providers_path: Path = Path("config/providers.yml"),
+    symbols_path: Path = Path("config/symbols.yml"),
+    market_universe_path: Path = Path("config/market_universe.yml"),
     output_dir: Path = Path("output"),
     db_path: Path = Path("data/app.db"),
     report_date: str | None = None,
@@ -44,6 +52,8 @@ def run_weekly_report(
     window_start = window_end - timedelta(days=6)
     load_env_file(Path(".env"))
     watchlist = load_watchlist(watchlist_path)
+    symbols = load_symbol_config(symbols_path)
+    market_universe = load_market_universe_config(market_universe_path)
     provider_config = load_provider_config(providers_path, allow_env_overrides=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -59,27 +69,60 @@ def run_weekly_report(
             report_type="weekly",
             before_date=report_date,
         )
-        payload = build_watchlist_report_payload(
-            items,
-            watchlist=watchlist.tickers,
-            report_type="weekly",
-            report_date=report_date,
-        )
+        all_symbols = list(dict.fromkeys([*watchlist.tickers, *market_universe.all_symbols]))
+        bars_by_symbol = {
+            symbol: bars
+            for symbol in all_symbols
+            if (bars := load_market_bars(conn, symbol=symbol))
+        }
+        fundamentals_by_symbol = {
+            symbol: snapshot
+            for symbol in watchlist.tickers
+            if (snapshot := load_latest_fundamental_snapshot(conn, symbol=symbol)) is not None
+        }
+        if bars_by_symbol:
+            payload = build_evidence_first_payload(
+                items=items,
+                bars_by_symbol=bars_by_symbol,
+                fundamentals_by_symbol=fundamentals_by_symbol,
+                watchlist=watchlist.tickers,
+                symbol_config=symbols,
+                universe=market_universe,
+                report_type="weekly",
+                report_date=report_date,
+            )
+        else:
+            payload = build_watchlist_report_payload(
+                items,
+                watchlist=watchlist.tickers,
+                report_type="weekly",
+                report_date=report_date,
+            )
         payload["window_start"] = window_start.isoformat()
         payload["window_end"] = window_end.isoformat()
+        payload["evidence_first_required"] = True
         if not items:
             payload["warnings"] = [
                 *payload.get("warnings", []),
                 "No source items found for weekly window.",
             ]
         add_weekly_comparison(payload, previous_payload=previous_payload)
-        add_synthesis_to_payload(
-            payload,
-            provider_config=provider_config,
-            use_live_llm=use_llm,
-            provider_name=llm_provider,
-            model=llm_model,
-        )
+        if bars_by_symbol:
+            add_investment_synthesis_to_payload(
+                payload,
+                provider_config=provider_config,
+                use_live_llm=use_llm,
+                provider_name=llm_provider,
+                model=llm_model,
+            )
+        else:
+            add_synthesis_to_payload(
+                payload,
+                provider_config=provider_config,
+                use_live_llm=use_llm,
+                provider_name=llm_provider,
+                model=llm_model,
+            )
         synthesis_status = synthesis_status_line(payload)
         json_text = render_json(payload)
         markdown = render_markdown(payload)
@@ -112,6 +155,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a seven-day weekly report.")
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
     parser.add_argument("--providers-path", type=Path, default=Path("config/providers.yml"))
+    parser.add_argument("--symbols-path", type=Path, default=Path("config/symbols.yml"))
+    parser.add_argument(
+        "--market-universe-path", type=Path, default=Path("config/market_universe.yml")
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
     parser.add_argument("--report-date", default=None)
@@ -122,6 +169,8 @@ def main() -> None:
     result = run_weekly_report(
         watchlist_path=args.watchlist_path,
         providers_path=args.providers_path,
+        symbols_path=args.symbols_path,
+        market_universe_path=args.market_universe_path,
         output_dir=args.output_dir,
         db_path=args.db_path,
         report_date=args.report_date,

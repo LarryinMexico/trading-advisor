@@ -1,0 +1,105 @@
+from pathlib import Path
+
+from trading_advisor.db import (
+    connect_database,
+    initialize_database,
+    load_cached_finnhub_market_caps,
+    load_latest_fundamental_snapshot,
+    load_market_bars,
+    load_provider_runs,
+    upsert_fundamental_snapshots,
+    upsert_market_bars,
+    upsert_provider_run,
+    upsert_source_items,
+)
+from trading_advisor.models import FundamentalSnapshot, MarketBar, ProviderRun, SourceItem
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_market_bars_and_provider_health_round_trip(tmp_path: Path) -> None:
+    db_path = tmp_path / "app.db"
+    bar = MarketBar(
+        symbol="SPY",
+        date="2026-06-30",
+        open=741.2,
+        high=748.02,
+        low=740.89,
+        close=746.77,
+        volume=49_944_582,
+        provider="twelve-data",
+        fetched_at="2026-07-01T08:00:00+08:00",
+    )
+    health = ProviderRun(
+        run_id="2026-07-01-daily",
+        provider="twelve-data",
+        status="ok",
+        requests_used=3,
+        expected_count=20,
+        succeeded_count=20,
+        fallback_count=0,
+        latest_data_at="2026-06-30",
+        warning=None,
+    )
+
+    with connect_database(db_path) as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_market_bars(conn, [bar])
+        upsert_provider_run(conn, health)
+        bars = load_market_bars(conn, symbol="SPY")
+        runs = load_provider_runs(conn, run_id="2026-07-01-daily")
+
+    assert bars == [bar]
+    assert runs == [health]
+
+
+def test_fundamental_snapshot_round_trip(tmp_path: Path) -> None:
+    snapshot = FundamentalSnapshot(
+        id="fundamental-msft-2026-03-31",
+        symbol="MSFT",
+        period_end="2026-03-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 100.0, "free_cash_flow_ttm": 20.0},
+        source_item_id=None,
+        created_at="2026-04-30T08:00:00+08:00",
+    )
+    with connect_database(tmp_path / "app.db") as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_fundamental_snapshots(conn, [snapshot])
+        loaded = load_latest_fundamental_snapshot(conn, symbol="MSFT")
+
+    assert loaded == snapshot
+
+
+def test_finnhub_market_cap_cache_respects_seven_day_ttl(tmp_path: Path) -> None:
+    profile = SourceItem(
+        id="finnhub-profile-msft-2026-07-01",
+        source_type="fundamentals",
+        provider="finnhub",
+        external_id="profile:MSFT",
+        url=None,
+        title="MSFT company profile",
+        published_at="2026-07-01",
+        fetched_at="2026-07-01T08:00:00+08:00",
+        summary="MSFT profile",
+        symbols=("MSFT",),
+        raw={"ticker": "MSFT", "market_cap_millions": 3_000_000.0},
+    )
+    with connect_database(tmp_path / "app.db") as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_source_items(conn, [profile])
+        fresh = load_cached_finnhub_market_caps(
+            conn,
+            symbols=["MSFT"],
+            as_of_date="2026-07-07",
+        )
+        stale = load_cached_finnhub_market_caps(
+            conn,
+            symbols=["MSFT"],
+            as_of_date="2026-07-10",
+        )
+
+    assert fresh == {"MSFT": 3_000_000.0}
+    assert stale == {}

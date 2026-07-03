@@ -55,3 +55,44 @@ CREATE TABLE IF NOT EXISTS recommendation (
   rationale TEXT NOT NULL,
   UNIQUE (report_id, symbol, horizon)
 );
+
+CREATE TABLE IF NOT EXISTS market_bar (
+  symbol TEXT NOT NULL,
+  bar_date TEXT NOT NULL,
+  open REAL NOT NULL,
+  high REAL NOT NULL,
+  low REAL NOT NULL,
+  close REAL NOT NULL,
+  volume INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (symbol, bar_date, provider)
+);
+
+CREATE INDEX IF NOT EXISTS market_bar_symbol_date_idx
+ON market_bar(symbol, bar_date DESC);
+
+CREATE TABLE IF NOT EXISTS fundamental_snapshot (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  period_type TEXT NOT NULL,
+  taxonomy TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  metrics_json TEXT NOT NULL,
+  source_item_id TEXT REFERENCES source_item(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_run (
+  run_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL,
+  requests_used INTEGER NOT NULL,
+  expected_count INTEGER NOT NULL,
+  succeeded_count INTEGER NOT NULL,
+  fallback_count INTEGER NOT NULL,
+  latest_data_at TEXT,
+  warning TEXT,
+  PRIMARY KEY (run_id, provider)
+);

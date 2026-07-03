@@ -18,48 +18,49 @@ from trading_advisor.delivery.readiness import ReportReadinessError
 from trading_advisor.delivery.service import deliver_generated_report
 
 
-def test_build_daily_email_uses_digest_body_and_report_attachments(tmp_path: Path) -> None:
-    html_path = tmp_path / "2026-06-25-daily-report.html"
-    json_path = tmp_path / "2026-06-25-daily-report.json"
-    html_path.write_text("<html><body><h1>Full daily report</h1></body></html>")
-    json_path.write_text(json.dumps({"report_type": "daily", "report_date": "2026-06-25"}))
-
+def test_build_daily_email_uses_chinese_subject_and_has_no_attachments() -> None:
     message = build_report_email(
         report_type="daily",
         report_date="2026-06-25",
-        html_path=html_path,
-        body_html_text="<html><body><h1>Concise digest</h1></body></html>",
-        json_path=json_path,
+        body_html_text="<html><body><h1>美股晨報</h1></body></html>",
+        regime="risk-on",
+        focus_count=3,
         settings=_settings(),
     )
 
-    assert message["Subject"] == "[trading-advisor] Daily Report - 2026-06-25"
+    assert message["Subject"] == ("[trading-advisor] 美股晨報 2026-06-25 | Risk-on | 3 項重點")
     assert message["From"] == "sender@example.com"
     assert message["To"] == "recipient@example.com"
     html_parts = [part for part in message.walk() if part.get_content_type() == "text/html"]
-    assert len(html_parts) == 2
-    assert "Concise digest" in html_parts[0].get_content()
-    attachments = list(message.iter_attachments())
-    assert len(attachments) == 2
-    assert attachments[0].get_content_type() == "text/html"
-    assert attachments[0].get_filename() == "2026-06-25-daily-report.html"
-    assert "Full daily report" in attachments[0].get_content()
-    assert attachments[1].get_content_type() == "application/json"
-    assert attachments[1].get_filename() == "2026-06-25-daily-report.json"
+    assert len(html_parts) == 1
+    assert "美股晨報" in html_parts[0].get_content()
+    assert list(message.iter_attachments()) == []
 
 
 def test_build_weekly_email_subject() -> None:
     message = build_report_email(
         report_type="weekly",
         report_date="2026-06-25",
-        html_text="<html><body>Weekly</body></html>",
-        html_filename="2026-06-25-weekly-report.html",
-        json_bytes=b'{"report_type":"weekly"}',
-        json_filename="2026-06-25-weekly-report.json",
+        body_html_text="<html><body>Weekly</body></html>",
+        regime="neutral",
+        focus_count=2,
         settings=_settings(),
     )
 
-    assert message["Subject"] == "[trading-advisor] Weekly Report - 2026-06-25"
+    assert message["Subject"] == ("[trading-advisor] 美股週報 2026-06-25 | Neutral | 2 項重點")
+
+
+def test_build_data_quality_email_has_sanitized_subject_and_no_attachments() -> None:
+    message = build_report_email(
+        report_type="daily",
+        report_date="2026-06-25",
+        body_html_text="<html><body>行情資料不完整</body></html>",
+        settings=_settings(),
+        quality_alert=True,
+    )
+
+    assert message["Subject"] == "[trading-advisor] 資料品質異常 - 2026-06-25"
+    assert list(message.iter_attachments()) == []
 
 
 def test_load_email_settings_requires_smtp_environment() -> None:
@@ -200,7 +201,44 @@ def test_delivery_service_does_not_send_unready_report(tmp_path: Path) -> None:
             smtp_factory=lambda *_args, **_kwargs: smtp,
         )
 
-    assert smtp.sent_message is None
+    assert smtp.sent_message is not None
+    assert smtp.sent_message["Subject"] == "[trading-advisor] 資料品質異常 - 2026-06-25"
+
+
+def test_delivery_does_not_read_portfolio_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    smtp = FakeSmtp()
+    json_path = tmp_path / "2026-06-25-daily-report.json"
+    html_path = tmp_path / "2026-06-25-daily-report.html"
+    payload = {
+        "report_type": "daily",
+        "report_date": "2026-06-25",
+        "synthesis": {
+            "provider": {
+                "name": "groq",
+                "model": "openai/gpt-oss-120b",
+                "live_api_enabled": True,
+                "fallback_reason": None,
+            }
+        },
+        "tickers": [{"symbol": "MSFT", "evidence_sources": [{"provider": "sec"}]}],
+    }
+    json_path.write_text(json.dumps(payload))
+    html_path.write_text("<html><body>redacted report</body></html>")
+    monkeypatch.setenv("PORTFOLIO_JSON", "not-valid-json")
+
+    deliver_generated_report(
+        report_type="daily",
+        json_path=json_path,
+        html_path=html_path,
+        expected_watchlist=["MSFT"],
+        settings=_settings(),
+        smtp_factory=lambda *_args, **_kwargs: smtp,
+    )
+
+    assert smtp.sent_message is not None
 
 
 class FakeSmtp:

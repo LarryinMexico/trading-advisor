@@ -16,21 +16,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_add_weekly_comparison_classifies_stance_changes() -> None:
     payload = {
+        "market_overview": {"regime": "risk-on"},
         "tickers": [
-            {"symbol": "AAPL", "stance": "buy"},
+            {
+                "symbol": "AAPL",
+                "stance": "buy",
+                "score": 30.0,
+                "fundamentals": {"revenue_yoy_pct": 12.0},
+            },
             {"symbol": "MSFT", "stance": "hold"},
             {"symbol": "TSLA", "stance": "sell"},
             {"symbol": "NVDA", "stance": "watch"},
             {"symbol": "CRWV", "stance": "buy"},
-        ]
+        ],
     }
     previous = {
+        "market_overview": {"regime": "neutral"},
         "tickers": [
-            {"symbol": "AAPL", "stance": "buy"},
+            {
+                "symbol": "AAPL",
+                "stance": "buy",
+                "score": 20.0,
+                "fundamentals": {"revenue_yoy_pct": 8.0},
+            },
             {"symbol": "MSFT", "stance": "watch"},
             {"symbol": "TSLA", "stance": "hold"},
             {"symbol": "NVDA", "stance": "unknown"},
-        ]
+        ],
     }
 
     add_weekly_comparison(payload, previous_payload=previous)
@@ -41,6 +53,10 @@ def test_add_weekly_comparison_classifies_stance_changes() -> None:
     assert rows["TSLA"]["stance_change"] == "downgraded"
     assert rows["NVDA"]["stance_change"] == "changed"
     assert rows["CRWV"]["stance_change"] == "new"
+    assert rows["AAPL"]["score_change"] == 10.0
+    assert rows["AAPL"]["fundamental_changes"] == {"revenue_yoy_pct": 4.0}
+    assert payload["market_overview"]["previous_regime"] == "neutral"
+    assert payload["market_overview"]["regime_change"] == "changed"
 
 
 def test_first_weekly_report_reads_recent_db_items_and_writes_json_html(tmp_path: Path) -> None:

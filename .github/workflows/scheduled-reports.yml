@@ -30,12 +30,15 @@ jobs:
     env:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
-      SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
-      REPORT_EMAIL_TO: ${{ secrets.REPORT_EMAIL_TO }}
+      TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+      FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
       ALLOW_LIVE_API: "true"
       MAX_LLM_REQUESTS_PER_RUN: "1"
-      MAX_PROVIDER_REQUESTS_PER_RUN: "40"
+      MAX_TWELVE_DATA_CREDITS_PER_RUN: "50"
+      MAX_FINNHUB_REQUESTS_PER_RUN: "50"
+      MAX_FRED_REQUESTS_PER_RUN: "15"
+      MAX_SEC_REQUESTS_PER_RUN: "40"
       LLM_MODEL_REPORT: openai/gpt-oss-120b
       TZ: Asia/Taipei
 
@@ -131,9 +134,7 @@ jobs:
           if [[ "${report_type}" == "daily" ]]; then
             uv run python scripts/run_daily.py \
               --report-date "${report_date}" \
-              --use-stooq-live \
-              --use-sec-live \
-              --use-config-rss-feeds \
+              --use-live-data \
               --use-llm \
               --llm-provider groq \
               --llm-model openai/gpt-oss-120b
@@ -184,6 +185,11 @@ jobs:
           retention-days: 14
 
       - name: Send report email
+        if: ${{ always() }}
+        env:
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          REPORT_EMAIL_TO: ${{ secrets.REPORT_EMAIL_TO }}
         shell: bash
         run: |
           report_type="${{ steps.report.outputs.report_type }}"

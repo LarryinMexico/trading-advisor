@@ -32,3 +32,18 @@ data_providers:
     api_key_required: false
     user_agent_env: SEC_USER_AGENT
     live_enabled_by_default: false
+  twelve_data:
+    kind: daily_time_series
+    base_url: https://api.twelvedata.com/time_series
+    api_key_env: TWELVE_DATA_API_KEY
+    live_enabled_by_default: false
+  finnhub:
+    kind: news_events_profiles
+    base_url: https://finnhub.io/api/v1
+    api_key_env: FINNHUB_API_KEY
+    live_enabled_by_default: false
+  fred:
+    kind: macro_series
+    base_url: https://api.stlouisfed.org/fred
+    api_key_env: FRED_API_KEY
+    live_enabled_by_default: false

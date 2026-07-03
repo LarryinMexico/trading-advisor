@@ -26,6 +26,12 @@ def validate_report_for_email(
         )
     _validate_synthesis(payload)
     rows = _validate_watchlist(payload, expected_watchlist)
+    if payload.get("live_data_required") is True and not _is_evidence_first(payload):
+        raise ReportReadinessError("即時行情未能建立 evidence-first 報告")
+    if payload.get("evidence_first_required") is True and not _is_evidence_first(payload):
+        raise ReportReadinessError("報告缺少 evidence-first 研究資料")
+    if _is_evidence_first(payload):
+        _validate_evidence_first(payload, rows)
     if report_type == "daily":
         _validate_daily_evidence(rows)
     elif report_type == "weekly":
@@ -121,3 +127,118 @@ def _evidence_providers(rows: list[dict[str, object]]) -> set[str]:
             if provider:
                 providers.add(provider)
     return providers
+
+
+def _is_evidence_first(payload: dict[str, object]) -> bool:
+    provider = payload.get("provider")
+    return isinstance(provider, dict) and provider.get("name") == "evidence-first"
+
+
+def _validate_evidence_first(
+    payload: dict[str, object],
+    rows: list[dict[str, object]],
+) -> None:
+    _validate_no_fixture_sources(payload)
+    _validate_market_coverage(payload, rows)
+    _validate_llm_source_ids(payload)
+    _validate_fundamental_periods(rows)
+    _validate_no_portfolio_persistence(payload, rows)
+
+
+def _validate_no_fixture_sources(payload: dict[str, object]) -> None:
+    catalog = payload.get("source_catalog")
+    if not isinstance(catalog, list):
+        raise ReportReadinessError("Evidence source catalog is missing")
+    for source in catalog:
+        if not isinstance(source, dict):
+            continue
+        if str(source.get("provider", "")).lower() in {"fixture", "local-fixture"}:
+            raise ReportReadinessError("fixture evidence cannot be emailed")
+
+
+def _validate_market_coverage(
+    payload: dict[str, object],
+    rows: list[dict[str, object]],
+) -> None:
+    missing = [str(row.get("symbol")) for row in rows if not row.get("market_metrics")]
+    if missing:
+        raise ReportReadinessError("觀察清單行情不完整")
+    market = payload.get("market_overview")
+    benchmarks = market.get("benchmarks") if isinstance(market, dict) else None
+    if not isinstance(benchmarks, dict):
+        raise ReportReadinessError("核心市場行情不完整")
+    required = {"SPY", "QQQ", "IWM", "RSP", "TLT", "HYG", "LQD", "GLD", "USO", "UUP"}
+    if not required.issubset(benchmarks):
+        raise ReportReadinessError("核心市場行情不完整")
+    macro = market.get("macro") if isinstance(market, dict) else None
+    required_macro = {"DGS2", "DGS10", "T10Y2Y", "VIXCLS"}
+    if not isinstance(macro, dict) or not required_macro.issubset(macro):
+        raise ReportReadinessError("核心宏觀資料不完整")
+    latest_dates: list[date] = []
+    for metrics in [*(row.get("market_metrics") for row in rows), *benchmarks.values()]:
+        if not isinstance(metrics, dict):
+            raise ReportReadinessError("行情新鮮度無法驗證")
+        try:
+            latest_dates.append(date.fromisoformat(str(metrics["latest_date"])))
+        except (KeyError, ValueError) as exc:
+            raise ReportReadinessError("行情新鮮度無法驗證") from exc
+    report_date = date.fromisoformat(str(payload.get("report_date")))
+    if any(
+        market_date > report_date or (report_date - market_date).days > 4
+        for market_date in latest_dates
+    ):
+        raise ReportReadinessError("行情資料已過期")
+    try:
+        macro_dates = [date.fromisoformat(str(macro[series]["date"])) for series in required_macro]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ReportReadinessError("宏觀資料新鮮度無法驗證") from exc
+    if any(
+        macro_date > report_date or (report_date - macro_date).days > 7
+        for macro_date in macro_dates
+    ):
+        raise ReportReadinessError("宏觀資料已過期")
+
+
+def _validate_llm_source_ids(payload: dict[str, object]) -> None:
+    catalog = payload.get("source_catalog")
+    assert isinstance(catalog, list)
+    valid_ids = {
+        str(source.get("id")) for source in catalog if isinstance(source, dict) and source.get("id")
+    }
+    synthesis = payload.get("investment_synthesis")
+    if not isinstance(synthesis, dict):
+        raise ReportReadinessError("Strict investment synthesis is missing")
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            source_ids = value.get("source_ids")
+            if source_ids is not None:
+                if not isinstance(source_ids, list) or not source_ids:
+                    raise ReportReadinessError("LLM source IDs are missing")
+                if any(str(source_id) not in valid_ids for source_id in source_ids):
+                    raise ReportReadinessError("LLM source ID is invalid")
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(synthesis)
+
+
+def _validate_fundamental_periods(rows: list[dict[str, object]]) -> None:
+    allowed = {None, "", "ttm", "annual", "unavailable"}
+    for row in rows:
+        if row.get("fundamental_period_type") not in allowed:
+            raise ReportReadinessError("財務期間對齊失敗")
+
+
+def _validate_no_portfolio_persistence(
+    payload: dict[str, object],
+    rows: list[dict[str, object]],
+) -> None:
+    if any(key in payload for key in ("portfolio", "portfolio_snapshot", "positions")):
+        raise ReportReadinessError("持股敏感資料不得寫入報告")
+    sensitive = {"quantity", "average_cost", "total_cost", "market_value", "unrealized_pnl"}
+    if any(sensitive.intersection(row) for row in rows):
+        raise ReportReadinessError("持股敏感資料不得寫入報告")

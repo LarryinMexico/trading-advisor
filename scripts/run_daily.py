@@ -17,6 +17,7 @@ def main() -> None:
     parser.add_argument("--use-stooq-live", action="store_true")
     parser.add_argument("--use-sec-live", action="store_true")
     parser.add_argument("--use-config-rss-feeds", action="store_true")
+    parser.add_argument("--use-live-data", action="store_true")
     parser.add_argument("--sec-lookback-days", type=int, default=30)
     parser.add_argument("--sec-forms", default="10-K,10-Q,8-K")
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
@@ -34,6 +35,7 @@ def main() -> None:
         use_stooq_live=args.use_stooq_live,
         use_sec_live=args.use_sec_live,
         use_config_rss_feeds=args.use_config_rss_feeds,
+        use_live_data=args.use_live_data,
         sec_lookback_days=args.sec_lookback_days,
         sec_forms=_parse_forms(args.sec_forms),
         output_dir=args.output_dir,

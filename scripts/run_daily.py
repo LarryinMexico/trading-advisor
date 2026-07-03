@@ -23,6 +23,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
     parser.add_argument("--report-date", default=None)
+    parser.add_argument("--calibration-manifest", type=Path, default=None)
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
     parser.add_argument("--send-email", action="store_true")
     parser.add_argument("--open-html", action="store_true")
@@ -41,6 +42,7 @@ def main() -> None:
         output_dir=args.output_dir,
         db_path=args.db_path,
         report_date=args.report_date,
+        calibration_manifest_path=args.calibration_manifest,
     )
     print(
         build_daily_command_summary(

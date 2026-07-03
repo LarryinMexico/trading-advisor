@@ -4,6 +4,8 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
+from trading_advisor.llm.investment_synthesis import validate_investment_claims
+
 
 class ReportReadinessError(ValueError):
     """Raised when a generated report is not safe to email."""
@@ -141,6 +143,7 @@ def _validate_evidence_first(
     _validate_no_fixture_sources(payload)
     _validate_market_coverage(payload, rows)
     _validate_llm_source_ids(payload)
+    _validate_llm_claim_eligibility(payload)
     _validate_fundamental_periods(rows)
     _validate_no_portfolio_persistence(payload, rows)
 
@@ -231,6 +234,22 @@ def _validate_fundamental_periods(rows: list[dict[str, object]]) -> None:
     for row in rows:
         if row.get("fundamental_period_type") not in allowed:
             raise ReportReadinessError("財務期間對齊失敗")
+        if row.get("fundamental_is_stale") is True:
+            raise ReportReadinessError("財務資料已過期")
+
+
+def _validate_llm_claim_eligibility(payload: dict[str, object]) -> None:
+    catalog = payload.get("source_catalog")
+    synthesis = payload.get("investment_synthesis")
+    if not isinstance(catalog, list) or not isinstance(synthesis, dict):
+        raise ReportReadinessError("LLM claim eligibility cannot be verified")
+    try:
+        validate_investment_claims(
+            synthesis,
+            source_catalog=[source for source in catalog if isinstance(source, dict)],
+        )
+    except (AssertionError, KeyError, TypeError, ValueError) as exc:
+        raise ReportReadinessError("LLM claim source is not eligible") from exc
 
 
 def _validate_no_portfolio_persistence(

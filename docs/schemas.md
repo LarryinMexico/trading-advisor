@@ -28,6 +28,9 @@ Ticker aliases used for RSS matching are configured in `config/symbols.yml`.
 SEC submissions are normalized as `source_type = filing`, `provider = sec`, and
 `external_id = <accession number>`. SEC companyfacts are normalized as
 `source_type = fundamentals`, `provider = sec`, and `external_id = companyfacts:<cik>:<date>`.
+Each normalized fundamental field retains its tag, taxonomy, form, fiscal period, unit, period
+end, filed date, source id, and fetch timestamp. A duration fact must match the anchored filing
+period; an instant fact must match the same period end.
 
 ## Configuration contracts
 
@@ -54,9 +57,20 @@ The daily pipeline fetches these URLs only with `--use-live-data` or
 ## Market and provider state
 
 `market_bar` stores symbol/date OHLCV, provider, and fetch timestamp. `fundamental_snapshot`
-stores one period-aligned US-GAAP/IFRS metric set with period type, taxonomy, and source id.
+stores one period-aligned US-GAAP/IFRS metric set with period type, taxonomy, source id,
+field-level provenance, and a stale flag. Quarterly/TTM snapshots older than 180 days and annual
+or ADR snapshots older than 550 days are stale and do not increase research coverage.
+
 `provider_run` stores provider status, requests, expected/succeeded coverage, fallback count,
-freshness, and sanitized warning.
+freshness, and sanitized warning. Live collectors also return a typed provider envelope with:
+
+- `provider`, `status`, `as_of`, and `fetched_at`
+- `requests_used`, `expected_count`, `succeeded_count`, and `fallback_count`
+- `coverage`, `freshness`, `latest_data_at`, and sanitized `warnings`
+- typed `records`; report diagnostics persist only `record_count`, not duplicated raw records
+
+FRED source ids include the observation date and report-as-of date. New observations are appended
+as point-in-time records rather than silently changing the source id used by an older report.
 
 ## Memory chunk
 
@@ -75,6 +89,7 @@ freshness, and sanitized warning.
 - `market_overview`: regime, component signals, cross-asset benchmarks, sectors, and macro values
 - `source_catalog`: redacted evidence sources addressable by source id
 - `data_health`: per-provider coverage/freshness diagnostics
+- `quant_calibration_status`: `unvalidated`, `validated`, `failed`, or `insufficient`
 - `warnings`: list of missing-data or guardrail warnings
 - `tickers`: watchlist rows
 
@@ -99,7 +114,8 @@ Each ticker row must include:
 - `company_name`
 - `stance`: `buy`, `hold`, `sell`, or `watch`
 - `horizon`: `swing` or `long-term`
-- `confidence`: number between 0 and 1
+- `confidence`: internal number between 0 and 0.95, rendered as signal quality rather than a
+  probability of profit
 - `rationale`
 - `evidence`: list of short evidence strings
 - `evidence_sources`: list of source metadata objects
@@ -109,6 +125,7 @@ Each ticker row must include:
 - `market_metrics`: deterministic returns, trend, ATR, volatility, volume, range, relative strength
 - `fundamentals`: aligned growth, margin, balance-sheet, cash-flow, and valuation metrics
 - `fundamental_period_end`, `fundamental_period_type`, and `fundamental_taxonomy`
+- `fundamental_is_stale` and field-level fundamental provenance
 - `trigger_condition` and `invalidation_condition`
 
 Each `evidence_sources` entry includes:
@@ -125,6 +142,8 @@ Each `evidence_sources` entry includes:
 
 Direct evidence is ticker-specific. Market context comes from broad market symbols such as
 `SPY`, `QQQ`, or `TLT` and must be labeled as context, not treated as ticker-specific proof.
+Only market, macro, news, research, and fixture source types can be broad market context. SEC
+filings and fundamentals cannot cross ticker boundaries.
 Evidence selection deduplicates sources by URL first, then provider/external id, then source id.
 When duplicates exist, the highest-scoring and freshest source is retained.
 
@@ -133,3 +152,10 @@ When duplicates exist, the highest-scoring and freshest source is retained.
 - Embeddings
 - YouTube transcripts
 - Broker accounts
+
+## Quant calibration manifest
+
+The opt-in calibration manifest records the formula version, data scope, date range, sample count,
+walk-forward folds, 5D/20D forward returns, rank IC, ICIR, buy/sell hit rates, and score-bucket
+statistics. `price-regime-only` explicitly means that historical news and filing features were not
+included. A manifest never authorizes trade execution or portfolio simulation.

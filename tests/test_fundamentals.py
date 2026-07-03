@@ -40,6 +40,8 @@ def test_fundamental_snapshot_aligns_quarters_and_computes_ttm_metrics() -> None
     assert snapshot.metrics["free_cash_flow_ttm"] == 64.0
     assert snapshot.metrics["net_cash"] == 20.0
     assert snapshot.metrics["price_to_sales"] == pytest.approx(1_000_000 / 460)
+    assert snapshot.metric_provenance["revenue_ttm"]["provider"] == "sec"
+    assert snapshot.metric_provenance["revenue_ttm"]["fetched_at"] == ("2026-04-30T08:00:00+08:00")
 
 
 def test_fundamental_snapshot_supports_ifrs_taxonomy() -> None:
@@ -90,6 +92,131 @@ def test_fundamental_snapshot_does_not_mix_annual_and_quarterly_periods() -> Non
     assert snapshot is not None
     assert snapshot.period_type == "annual"
     assert snapshot.metrics["revenue_ttm"] == 1000.0
+
+
+@pytest.mark.parametrize("symbol", ["AAPL", "MSFT", "META", "AVGO", "JPM"])
+def test_fundamental_snapshot_uses_latest_period_across_candidate_tags(symbol: str) -> None:
+    old_revenue = _quarters([10, 11, 12, 13], tag="old-revenue")
+    for value in old_revenue:
+        value["start"] = str(value["start"]).replace("2025", "2018").replace("2026", "2019")
+        value["end"] = str(value["end"]).replace("2025", "2018").replace("2026", "2019")
+        value["frame"] = str(value["frame"]).replace("2025", "2018").replace("2026", "2019")
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": old_revenue}},
+                "RevenueFromContractWithCustomerExcludingAssessedTax": {
+                    "units": {"USD": _quarters([100, 110, 120, 130], tag="current-revenue")}
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        symbol,
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-07-03",
+    )
+
+    assert snapshot is not None
+    assert snapshot.period_end == "2026-03-31"
+    assert snapshot.metrics["revenue_ttm"] == 460.0
+    assert snapshot.metric_provenance["revenue_ttm"]["tag"] == (
+        "RevenueFromContractWithCustomerExcludingAssessedTax"
+    )
+
+
+def test_fundamental_snapshot_aligns_instant_facts_to_report_period() -> None:
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([100, 110, 120, 130], tag="revenue")}},
+                "CashAndCashEquivalentsAtCarryingValue": {
+                    "units": {
+                        "USD": [
+                            _instant("2026-03-31", 50),
+                            _instant("2026-06-30", 999),
+                        ]
+                    }
+                },
+                "LongTermDebt": {
+                    "units": {
+                        "USD": [
+                            _instant("2026-03-31", 30),
+                            _instant("2026-06-30", 888),
+                        ]
+                    }
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "MSFT",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-07-03",
+    )
+
+    assert snapshot is not None
+    assert snapshot.metrics["cash"] == 50.0
+    assert snapshot.metrics["debt"] == 30.0
+
+
+def test_fundamental_snapshot_marks_old_period_stale() -> None:
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "val": 1000,
+                                "form": "10-K",
+                                "filed": "2024-02-01",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "TEST",
+        facts,
+        period_end_hint="2023-12-31",
+        as_of_date="2026-07-03",
+    )
+
+    assert snapshot is not None
+    assert snapshot.is_stale is True
+
+
+def test_fundamental_snapshot_ignores_non_financial_forms() -> None:
+    quarters = _quarters([100, 110, 120, 130], tag="revenue")
+    quarters.append(
+        {
+            "start": "2026-01-01",
+            "end": "2026-03-31",
+            "val": 999,
+            "form": "8-K",
+            "filed": "2026-05-01",
+            "frame": "CY2026Q1",
+        }
+    )
+    snapshot = build_fundamental_snapshot(
+        "MSFT",
+        {"facts": {"us-gaap": {"Revenues": {"units": {"USD": quarters}}}}},
+        period_end_hint="2026-03-31",
+    )
+
+    assert snapshot is not None
+    assert snapshot.metrics["revenue_ttm"] == 460.0
+    assert snapshot.metric_provenance["revenue_ttm"]["forms"] == ["10-Q"]
 
 
 def _quarters(values: list[float], *, tag: str) -> list[dict[str, object]]:

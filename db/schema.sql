@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS fundamental_snapshot (
   taxonomy TEXT NOT NULL,
   currency TEXT NOT NULL,
   metrics_json TEXT NOT NULL,
+  metric_provenance_json TEXT NOT NULL DEFAULT '{}',
+  is_stale INTEGER NOT NULL DEFAULT 0,
   source_item_id TEXT REFERENCES source_item(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL
 );

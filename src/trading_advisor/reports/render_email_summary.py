@@ -4,6 +4,8 @@ from collections import Counter
 from html import escape
 from urllib.parse import urlparse
 
+from trading_advisor.analytics.scoring import STRATEGIC_WEIGHTS, TACTICAL_WEIGHTS
+
 
 def render_email_summary(payload: dict[str, object]) -> str:
     report_type = str(payload.get("report_type", "daily"))
@@ -115,11 +117,11 @@ def _market_section(
         )
     summary = escape(str(view.get("summary", "市場觀點資料不足。")))
     citations = _citation_links(view.get("source_ids"), sources)
+    signal_summary = _regime_signal_summary(market)
     return (
         '<section class="panel"><h2>市場環境</h2>'
         f'<p><span class="regime regime-{escape(regime)}">{escape(regime.upper())}</span> '
-        f"量化分數 {_number(market.get('score'))}，"
-        f"訊號一致性 {_percent(market.get('agreement'))}。</p>"
+        f"{signal_summary}；訊號一致性 {_percent(market.get('agreement'))}。</p>"
         f"<p>{summary}{citations}</p>"
         + (f'<table class="market-strip"><tr>{"".join(cells)}</tr></table>' if cells else "")
         + sector_line
@@ -184,22 +186,24 @@ def _focus_section(
     for item in focus:
         symbol = str(item.get("symbol", ""))
         quant = _effective_quant_stance(by_symbol.get(symbol, {}))
+        ticker = by_symbol.get(symbol, {})
         ai = str(item.get("ai_stance", "watch"))
         disagreement = "分歧" if quant != ai else "一致"
+        potential_trigger = item.get("catalyst") or ticker.get("trigger_condition") or "待確認"
         rows.append(
             "<tr>"
             f'<td class="symbol">{escape(symbol)}</td>'
             f'<td>{escape(quant)} / {escape(ai)}<br><span class="muted">{disagreement}</span></td>'
             f"<td>{escape(str(item.get('thesis', '')))}"
             f"{_citation_links(item.get('source_ids'), sources)}</td>"
-            f"<td>{escape(str(item.get('catalyst', '')))}</td>"
+            f"<td>{escape(str(potential_trigger))}</td>"
             f"<td>{escape(str(item.get('risk', '')))}</td>"
             "</tr>"
         )
     return (
         '<section class="panel"><h2>重點行動板</h2><table class="digest-table">'
         "<thead><tr><th>標的</th><th>Quant / AI</th><th>投資觀點</th>"
-        "<th>催化劑</th><th>風險</th></tr></thead>"
+        "<th>潛在觸發</th><th>風險</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></section>"
     )
 
@@ -222,12 +226,13 @@ def _watchlist_section(
         else:
             strategic = escape(str(row.get("latest_weekly_stance") or "尚無週報"))
             stance_value = f"{stance_value} / {strategic}"
+        score_details = _score_driver_summary(row, weekly=weekly)
         rows.append(
             "<tr>"
             f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
             f"<td>{stance_value}</td>"
             f"{comparison}"
-            f'<td class="numeric">{_number(row.get("score"))}</td>'
+            f'<td class="numeric">{_number(row.get("score"))}{score_details}</td>'
             f'<td class="numeric">{_percent(row.get("confidence"))}</td>'
             '<td class="numeric">'
             f"{_signed_pct(_metric(metrics, 'return_1d', 'return_1d_pct'))}</td>"
@@ -240,7 +245,7 @@ def _watchlist_section(
     return (
         '<section class="panel"><h2>完整觀察清單</h2><table class="digest-table">'
         f"<thead><tr><th>標的</th><th>{stance_header}</th>{weekly_headers}"
-        "<th>分數</th><th>信心</th><th>1D</th><th>20D</th></tr></thead>"
+        "<th>分數與主因</th><th>資料／訊號品質</th><th>1D</th><th>20D</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></section>"
     )
 
@@ -357,6 +362,38 @@ def _metric(metrics: dict[str, object], primary: str, fallback: str) -> object:
 
 def _effective_quant_stance(row: dict[str, object]) -> str:
     return str(row.get("quant_stance", row.get("stance", "watch")))
+
+
+def _regime_signal_summary(market: dict[str, object]) -> str:
+    signals = market.get("signals")
+    if not isinstance(signals, dict):
+        return f"市場環境分數 {_number(market.get('score'))}"
+    available = [value for value in signals.values() if isinstance(value, int | float)]
+    positive = sum(value > 0 for value in available)
+    negative = sum(value < 0 for value in available)
+    direction = "偏多" if positive >= negative else "偏空"
+    count = max(positive, negative)
+    return f"{len(available)} 項中 {count} 項{direction}"
+
+
+def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
+    key = "strategic_score_dimensions" if weekly else "score_dimensions"
+    dimensions = row.get(key)
+    if not isinstance(dimensions, dict):
+        return ""
+    weights = STRATEGIC_WEIGHTS if weekly else TACTICAL_WEIGHTS
+    contributions = [
+        (name, float(value) * weights[name])
+        for name, value in dimensions.items()
+        if name in weights and isinstance(value, int | float) and value
+    ]
+    positive = sorted((item for item in contributions if item[1] > 0), key=lambda item: -item[1])
+    negative = sorted((item for item in contributions if item[1] < 0), key=lambda item: item[1])
+    parts = [
+        *(f"+{name} {value:.1f}" for name, value in positive[:2]),
+        *(f"{name} {value:.1f}" for name, value in negative[:2]),
+    ]
+    return f'<br><span class="muted">{" / ".join(parts)}</span>' if parts else ""
 
 
 def _number(value: object) -> str:

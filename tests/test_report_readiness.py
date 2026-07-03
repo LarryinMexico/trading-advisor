@@ -157,6 +157,40 @@ def test_evidence_first_daily_rejects_unknown_llm_source_id(tmp_path: Path) -> N
         )
 
 
+def test_evidence_first_daily_rejects_ineligible_fundamental_claim(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["investment_synthesis"]["focus_tickers"] = [
+        {
+            "symbol": "MSFT",
+            "claim_type": "fundamental",
+            "source_ids": ["market-msft"],
+        }
+    ]
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="claim source"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
+def test_evidence_first_daily_rejects_stale_fundamentals(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["tickers"][0]["fundamental_is_stale"] = True
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="財務資料已過期"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
 def test_evidence_first_daily_rejects_fixture_and_portfolio_persistence(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["source_catalog"][0]["provider"] = "local-fixture"
@@ -197,17 +231,20 @@ def _evidence_payload() -> dict[str, object]:
         "id": "market-msft",
         "provider": "twelve-data",
         "source_type": "market",
+        "symbols": ["MSFT"],
         "title": "Market data",
         "url": "https://example.com/market",
     }
     synthesis = {
         "market_view": {
             "regime": "risk-on",
+            "claim_type": "market",
             "summary": "市場趨勢改善。",
             "source_ids": ["market-msft"],
         },
         "market_drivers": [],
         "watchlist_view": {
+            "claim_type": "risk",
             "summary": "觀察清單動能改善。",
             "risk_level": "medium",
             "source_ids": ["market-msft"],

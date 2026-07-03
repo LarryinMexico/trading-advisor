@@ -54,6 +54,23 @@ def test_sec_fundamental_snapshot_cache_expires_after_seven_days() -> None:
     assert _snapshot_is_fresh(snapshot, report_date="2026-07-09") is False
 
 
+def test_stale_sec_snapshot_is_never_a_valid_cache_hit() -> None:
+    snapshot = FundamentalSnapshot(
+        id="fundamental-msft-2010-12-31",
+        symbol="MSFT",
+        period_end="2010-12-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={},
+        source_item_id=None,
+        created_at="2026-07-03T08:00:00+08:00",
+        is_stale=True,
+    )
+
+    assert _snapshot_is_fresh(snapshot, report_date="2026-07-03") is False
+
+
 def test_market_collection_does_not_bulk_fallback_when_primary_is_down(
     monkeypatch,
 ) -> None:

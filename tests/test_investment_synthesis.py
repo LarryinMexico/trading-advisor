@@ -67,7 +67,7 @@ def test_investment_prompt_is_compact_and_research_only() -> None:
         }
     )
 
-    assert len(prompt) < 24_000
+    assert len(prompt) < 5_000
     assert "繁體中文" in prompt
     assert "部位大小" in prompt
     assert "七個頂層欄位都不得省略" in prompt
@@ -75,7 +75,7 @@ def test_investment_prompt_is_compact_and_research_only() -> None:
     assert "watchlist_view" in prompt
     assert "portfolio_view" not in prompt
     assert INVESTMENT_SYNTHESIS_SCHEMA["additionalProperties"] is False
-    assert INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["maxItems"] == 5
+    assert INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["maxItems"] == 3
 
 
 def test_investment_prompt_disallows_confirmed_without_explicit_causal_source() -> None:
@@ -99,7 +99,7 @@ def test_investment_prompt_disallows_confirmed_without_explicit_causal_source() 
     packet = json.loads(prompt.split("\n\n", 1)[1])
 
     assert "不得使用 confirmed" in prompt
-    assert packet["sources"][0]["causal"] is False
+    assert "causal" not in packet["sources"][0]
 
 
 def test_investment_schema_only_allows_confirmed_when_explicit_source_is_visible() -> None:
@@ -113,6 +113,21 @@ def test_investment_schema_only_allows_confirmed_when_explicit_source_is_visible
         "likely",
         "unknown",
     ]
+
+
+def test_investment_schema_restricts_focus_to_packet_evidence() -> None:
+    schema = build_investment_schema(
+        allow_confirmed=False,
+        focus_symbols=["GOOGL", "JPM"],
+        focus_claim_types=["news_event"],
+    )
+    properties = schema["properties"]
+    focus_properties = properties["focus_tickers"]["items"]["properties"]
+    disagreement_properties = properties["quant_ai_disagreements"]["items"]["properties"]
+
+    assert focus_properties["symbol"]["enum"] == ["GOOGL", "JPM"]
+    assert focus_properties["claim_type"]["enum"] == ["news_event"]
+    assert disagreement_properties["symbol"]["enum"] == ["GOOGL", "JPM"]
 
 
 def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) -> None:
@@ -268,21 +283,127 @@ def test_confirmed_market_cause_requires_explicit_causal_source() -> None:
         )
 
 
+def test_fundamental_claim_rejects_market_only_source() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["claim_type"] = "fundamental"
+    response["focus_tickers"][0]["source_ids"] = ["market-spy"]
+
+    with pytest.raises(ValueError, match="claim source is not eligible"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "news-nvda"},
+            valid_symbols={"NVDA"},
+            source_catalog=[
+                {
+                    "id": "market-spy",
+                    "source_type": "market",
+                    "symbols": ["SPY"],
+                },
+                {
+                    "id": "news-nvda",
+                    "source_type": "news",
+                    "symbols": ["NVDA"],
+                },
+            ],
+        )
+
+
+def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["claim_type"] = "fundamental"
+    response["focus_tickers"][0]["source_ids"] = ["fundamental-nvda"]
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "news-nvda", "fundamental-nvda"},
+        valid_symbols={"NVDA"},
+        source_catalog=[
+            {
+                "id": "market-spy",
+                "source_type": "market",
+                "symbols": ["SPY"],
+            },
+            {
+                "id": "news-nvda",
+                "source_type": "news",
+                "symbols": ["NVDA"],
+            },
+            {
+                "id": "fundamental-nvda",
+                "source_type": "fundamentals",
+                "symbols": ["NVDA"],
+                "period_valid": True,
+            },
+        ],
+    )
+
+    assert parsed["focus_tickers"][0]["claim_type"] == "fundamental"
+
+
+def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
+    response = _valid_response()
+    response["watchlist_view"]["source_ids"] = ["filing-tlt"]
+
+    with pytest.raises(ValueError, match="claim source is not eligible"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "news-nvda", "filing-tlt"},
+            valid_symbols={"NVDA"},
+            source_catalog=[
+                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+                {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
+                {"id": "filing-tlt", "source_type": "filing", "symbols": ["TLT"]},
+            ],
+        )
+
+
+def test_pipeline_claim_cannot_use_companyfacts_alone() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0].update(
+        {
+            "symbol": "LLY",
+            "claim_type": "fundamental",
+            "thesis": "新藥研發管線強勁，FDA approval 可能推動成長。",
+            "source_ids": ["fundamental-lly"],
+        }
+    )
+
+    with pytest.raises(ValueError, match="event claim requires event evidence"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "news-nvda", "fundamental-lly"},
+            valid_symbols={"LLY"},
+            source_catalog=[
+                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+                {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
+                {
+                    "id": "fundamental-lly",
+                    "source_type": "fundamentals",
+                    "symbols": ["LLY"],
+                    "period_valid": True,
+                },
+            ],
+        )
+
+
 def _valid_response() -> dict[str, object]:
     return {
         "market_view": {
             "regime": "risk-on",
+            "claim_type": "market",
             "summary": "大盤趨勢偏多，但仍需留意利率變化。",
             "source_ids": ["market-spy"],
         },
         "market_drivers": [
             {
                 "claim": "主要指數上漲與殖利率回落同時發生。",
+                "claim_type": "market",
                 "causality": "likely",
                 "source_ids": ["market-spy"],
             }
         ],
         "watchlist_view": {
+            "claim_type": "risk",
             "summary": "觀察清單風險集中於科技與成長因子。",
             "risk_level": "medium",
             "source_ids": ["news-nvda"],
@@ -290,28 +411,19 @@ def _valid_response() -> dict[str, object]:
         "focus_tickers": [
             {
                 "symbol": "NVDA",
+                "claim_type": "news_event",
                 "ai_stance": "buy",
-                "confidence": 0.8,
                 "thesis": "需求與相對強弱均維持正向。",
-                "catalyst": "企業人工智慧需求可能持續。",
                 "risk": "估值與波動仍偏高。",
-                "trigger_condition": "收盤確認突破近期高點。",
-                "invalidation_condition": "趨勢跌破中期均線。",
                 "source_ids": ["news-nvda"],
             }
         ],
         "quant_ai_disagreements": [],
-        "catalysts": [
-            {
-                "date": "2026-07-08",
-                "title": "NVDA 財報事件",
-                "symbols": ["NVDA"],
-                "source_ids": ["news-nvda"],
-            }
-        ],
+        "catalysts": [],
         "risk_summary": [
             {
                 "risk": "利率上升可能壓縮成長股估值。",
+                "claim_type": "risk",
                 "severity": "high",
                 "source_ids": ["market-spy"],
             }

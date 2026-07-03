@@ -152,6 +152,34 @@ def test_evidence_selection_filters_market_context_below_threshold() -> None:
     assert matches == []
 
 
+def test_sec_filing_is_not_cross_ticker_market_context() -> None:
+    tlt_filing = _source_item(
+        id="sec-tlt-filing",
+        symbol="TLT",
+        published_at="2026-07-02",
+        summary="TLT filed N-CSR with the SEC.",
+        provider="sec",
+        source_type="filing",
+    )
+
+    assert select_evidence_for_symbol("AAPL", [tlt_filing]) == []
+
+
+def test_macro_source_can_be_cross_ticker_market_context() -> None:
+    rates = _source_item(
+        id="fred-dgs10",
+        symbol="TLT",
+        published_at="2026-07-02",
+        summary="The 10-year Treasury yield is 4.48%.",
+        provider="fred",
+        source_type="macro",
+    )
+
+    matches = select_evidence_for_symbol("AAPL", [rates])
+
+    assert [match.relationship for match in matches] == ["market_context"]
+
+
 def _source_item(
     *,
     id: str,

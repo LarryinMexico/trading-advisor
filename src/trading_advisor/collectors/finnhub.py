@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -18,9 +20,18 @@ def parse_company_news(
     symbol: str,
     payload: object,
     *,
+    aliases: tuple[str, ...] = (),
+    max_items: int = 5,
     fetched_at: str | None = None,
 ) -> list[SourceItem]:
-    return _parse_news(payload, symbols=(symbol.strip().upper(),), fetched_at=fetched_at)
+    normalized = symbol.strip().upper()
+    return _parse_news(
+        payload,
+        symbols=(normalized,),
+        fetched_at=fetched_at,
+        required_terms=(normalized, *aliases),
+        max_items=max_items,
+    )
 
 
 def parse_market_news(
@@ -131,11 +142,13 @@ def _parse_news(
     symbols: tuple[str, ...],
     fetched_at: str | None,
     market_context: bool = False,
+    required_terms: tuple[str, ...] = (),
+    max_items: int | None = None,
 ) -> list[SourceItem]:
     if not isinstance(payload, list):
         return []
     fetched = fetched_at or _now_iso()
-    items: list[SourceItem] = []
+    candidates: list[SourceItem] = []
     seen: set[str] = set()
     for entry in payload:
         if not isinstance(entry, dict):
@@ -150,7 +163,10 @@ def _parse_news(
         timestamp = entry.get("datetime")
         published_at = _timestamp(timestamp)
         summary = str(entry.get("summary", "")).strip()
-        items.append(
+        combined = f"{headline} {summary}"
+        if required_terms and not any(_contains_term(combined, term) for term in required_terms):
+            continue
+        candidates.append(
             SourceItem(
                 id=f"finnhub-news-{external_id}",
                 source_type="news",
@@ -162,10 +178,55 @@ def _parse_news(
                 fetched_at=fetched,
                 summary=f"{headline}. {summary}" if summary else headline,
                 symbols=symbols,
-                raw={**entry, "market_context": market_context},
+                raw={
+                    **entry,
+                    "market_context": market_context,
+                    "entity_match": bool(required_terms),
+                    "event_direction": 0,
+                },
             )
         )
+    ranked = sorted(candidates, key=_news_rank, reverse=True)
+    items: list[SourceItem] = []
+    normalized_titles: list[str] = []
+    for item in ranked:
+        normalized_title = _normalized_title(item.title)
+        if any(
+            normalized_title == existing
+            or SequenceMatcher(None, normalized_title, existing).ratio() >= 0.98
+            for existing in normalized_titles
+        ):
+            continue
+        items.append(item)
+        normalized_titles.append(normalized_title)
+        if max_items is not None and len(items) >= max_items:
+            break
     return items
+
+
+def _contains_term(text: str, term: str) -> bool:
+    normalized = term.strip()
+    if not normalized:
+        return False
+    return bool(
+        re.search(
+            rf"(?<![A-Za-z0-9]){re.escape(normalized)}(?![A-Za-z0-9])",
+            text,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def _normalized_title(value: str) -> str:
+    words = re.findall(r"[a-z0-9]+", value.lower())
+    return " ".join(word for word in words if word not in {"a", "an", "the"})
+
+
+def _news_rank(item: SourceItem) -> tuple[int, int, str]:
+    source = str(item.raw.get("source", "")).lower()
+    source_quality = 2 if source in {"reuters", "associated press", "cnbc"} else 1
+    headline_match = 1 if item.raw.get("entity_match") else 0
+    return headline_match, source_quality, item.published_at or ""
 
 
 def _timestamp(value: object) -> str | None:

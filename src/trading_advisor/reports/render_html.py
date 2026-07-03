@@ -51,7 +51,7 @@ def render_html(payload: dict[str, object]) -> str:
         '<div class="table-wrap">\n'
         '<table class="watchlist-table">\n'
         f"<thead><tr><th>Symbol</th><th>Stance</th>{comparison_headers}"
-        "<th>Horizon</th><th>Confidence</th>"
+        "<th>Horizon</th><th>Signal Quality</th>"
         "<th>Rationale</th><th>Evidence</th><th>Risks</th></tr></thead>\n"
         f"<tbody>{''.join(rows)}</tbody>\n"
         "</table>\n"

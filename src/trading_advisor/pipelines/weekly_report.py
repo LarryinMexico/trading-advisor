@@ -4,6 +4,7 @@ import argparse
 from datetime import date, timedelta
 from pathlib import Path
 
+from trading_advisor.analytics.calibration import load_calibration_status
 from trading_advisor.db import (
     connect_database,
     initialize_database,
@@ -46,6 +47,7 @@ def run_weekly_report(
     use_llm: bool = False,
     llm_provider: str | None = None,
     llm_model: str | None = None,
+    calibration_manifest_path: Path | None = None,
 ) -> PipelineResult:
     report_date = report_date or date.today().isoformat()
     window_end = date.fromisoformat(report_date)
@@ -55,6 +57,7 @@ def run_weekly_report(
     symbols = load_symbol_config(symbols_path)
     market_universe = load_market_universe_config(market_universe_path)
     provider_config = load_provider_config(providers_path, allow_env_overrides=True)
+    calibration_status = load_calibration_status(calibration_manifest_path)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     with connect_database(db_path) as conn:
@@ -90,6 +93,7 @@ def run_weekly_report(
                 universe=market_universe,
                 report_type="weekly",
                 report_date=report_date,
+                calibration_status=calibration_status,
             )
         else:
             payload = build_watchlist_report_payload(
@@ -165,6 +169,7 @@ def main() -> None:
     parser.add_argument("--use-llm", action="store_true")
     parser.add_argument("--llm-provider", default=None)
     parser.add_argument("--llm-model", default=None)
+    parser.add_argument("--calibration-manifest", type=Path, default=None)
     args = parser.parse_args()
     result = run_weekly_report(
         watchlist_path=args.watchlist_path,
@@ -177,6 +182,7 @@ def main() -> None:
         use_llm=args.use_llm,
         llm_provider=args.llm_provider,
         llm_model=args.llm_model,
+        calibration_manifest_path=args.calibration_manifest,
     )
     print(f"Wrote {result.json_path}")
     print(f"Wrote {result.html_path}")

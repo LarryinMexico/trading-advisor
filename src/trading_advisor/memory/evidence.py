@@ -6,6 +6,7 @@ from datetime import datetime
 from trading_advisor.models import SourceItem
 
 MARKET_CONTEXT_SYMBOLS = {"SPY", "QQQ", "TLT"}
+MARKET_CONTEXT_SOURCE_TYPES = {"market", "macro", "news", "research", "fixture"}
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,9 @@ def select_evidence_for_symbol(
         symbols = set(item.symbols)
         if normalized_symbol in symbols:
             direct_matches.append(_build_match(normalized_symbol, item, relationship="direct"))
-        elif symbols.intersection(MARKET_CONTEXT_SYMBOLS):
+        elif item.source_type in MARKET_CONTEXT_SOURCE_TYPES and symbols.intersection(
+            MARKET_CONTEXT_SYMBOLS
+        ):
             market_context_matches.append(
                 _build_match(normalized_symbol, item, relationship="market_context")
             )

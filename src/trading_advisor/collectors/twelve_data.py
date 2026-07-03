@@ -68,6 +68,7 @@ def collect_twelve_data_bars(
     request_batch: Callable[..., dict[str, object]] | None = None,
     sleep: Callable[[float], object] = time.sleep,
     timeout: float = 20.0,
+    outputsize: int = 120,
 ) -> dict[str, list[MarketBar]]:
     normalized = list(dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip()))
     if not api_key.strip():
@@ -76,6 +77,8 @@ def collect_twelve_data_bars(
         raise ProviderBudgetError("Twelve Data credits would exceed the per-run budget")
     if credits_per_minute <= 0:
         raise ProviderBudgetError("Twelve Data credits_per_minute must be positive")
+    if not 1 <= outputsize <= 5000:
+        raise ValueError("Twelve Data outputsize must be between 1 and 5000")
     requester = request_batch or _request_batch
     collected: dict[str, list[MarketBar]] = {}
     batches = [
@@ -85,7 +88,12 @@ def collect_twelve_data_bars(
     for index, batch in enumerate(batches):
         if index:
             sleep(60.0)
-        payload = requester(batch, api_key=api_key, timeout=timeout)
+        payload = requester(
+            batch,
+            api_key=api_key,
+            timeout=timeout,
+            outputsize=outputsize,
+        )
         if len(batch) == 1 and "values" in payload:
             payload_by_symbol = {batch[0]: payload}
         else:
@@ -106,12 +114,13 @@ def _request_batch(
     *,
     api_key: str,
     timeout: float,
+    outputsize: int,
 ) -> dict[str, object]:
     query = urlencode(
         {
             "symbol": ",".join(symbols),
             "interval": "1day",
-            "outputsize": "120",
+            "outputsize": str(outputsize),
             "order": "ASC",
             "timezone": "Exchange",
             "adjust": "all",

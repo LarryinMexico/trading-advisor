@@ -38,8 +38,13 @@ OpenAI paid API services are not part of this project.
 
 LLM synthesis is a post-processing layer over the deterministic report. It adds cited market,
 watchlist-risk, catalyst, and ticker opinions, but cannot overwrite market data, fundamentals,
-quant scores, quant stances, confidence, source ids, or evidence attribution. Fallback output is
-retained for diagnostics but cannot pass email readiness.
+quant scores, quant stances, signal quality, source ids, or evidence attribution. Fallback output
+is retained for diagnostics but cannot pass email readiness.
+
+LLM claim validation checks more than source-id existence. It enforces claim type, source type,
+same-symbol eligibility, and valid fundamental period. Market and macro sources may provide broad
+context; SEC filings and fundamentals never cross ticker boundaries. Unsupported prose is removed
+or treated as an observation.
 
 ## Live provider routing
 
@@ -52,13 +57,25 @@ Finnhub supplies ticker news, general market news, earnings events, and market c
 Profiles use a seven-day SQLite cache. FRED supplies macro series, BLS supplies release events,
 Federal Reserve Monetary Policy RSS supplies official policy news, and CNBC is a fallback source.
 All text sources are deduplicated and ranked by direct relationship, freshness, and source quality.
+Finnhub company news must also match the configured ticker, company name, or explicit alias in the
+title/summary. Similar titles are clustered, each ticker retains only the highest-quality items,
+and an uncertain event direction remains neutral.
 The BLS calendar uses the official downloadable ICS endpoint and reuses the configured contact
 `SEC_USER_AGENT`; generic anonymous User-Agents may be rejected by BLS.
 
 SEC submissions and companyfacts are independent requests. ETF routing skips companyfacts;
 eligible equities/ADRs use US-GAAP or IFRS period-aligned snapshots. Companyfacts snapshots use
 a seven-day cache while submissions remain daily. A filing metadata event is neutral until
-supported by extracted facts or another directional source.
+supported by extracted facts or another directional source. The latest 10-Q, 10-K, or 20-F
+period-of-report anchors tag selection. Duration facts must match that fiscal period and unit;
+instant facts must match the same period end. Stale snapshots remain diagnostic records but do not
+increase coverage. EdgarTools is an optional manual validation oracle and is not installed by the
+scheduled workflow.
+
+Every live provider returns a standard typed envelope containing status, as-of/fetch times,
+request usage, coverage, freshness, fallback metadata, warnings, and typed records. SQLite retains
+raw/normalized point-in-time observations, while reports expose compact health metadata and field
+provenance.
 
 ## Weekly flow
 
@@ -99,3 +116,13 @@ Evidence selection deduplicates repeated sources before rendering. The source ke
 URL, then provider/external id, then source id. Direct evidence and market context can use
 separate minimum score thresholds so weak or stale context does not crowd out ticker-specific
 evidence.
+
+## Quant calibration
+
+`deterministic-quant-v1` remains an explainable heuristic until it demonstrates stable
+out-of-sample behavior. The opt-in calibration path reconstructs historical price/regime scores,
+uses expanding walk-forward folds, and evaluates 5D/20D forward returns, Spearman rank IC, ICIR,
+stance hit rates, and score buckets. Training and evaluation ranges never overlap. The generated
+manifest records formula version, scope, date range, samples, and results. A failed calibration
+keeps factor diagnostics visible but forces deterministic report stances to `watch`; the process
+does not optimize thresholds on the evaluation period.

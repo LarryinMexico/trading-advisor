@@ -28,7 +28,14 @@ def test_twelve_data_collection_batches_eight_credits_per_minute() -> None:
     calls: list[list[str]] = []
     sleeps: list[float] = []
 
-    def fake_request(symbols: list[str], *, api_key: str, timeout: float) -> dict[str, object]:
+    def fake_request(
+        symbols: list[str],
+        *,
+        api_key: str,
+        timeout: float,
+        outputsize: int,
+    ) -> dict[str, object]:
+        assert outputsize == 120
         calls.append(symbols)
         return {symbol: payload for symbol in symbols}
 
@@ -54,3 +61,29 @@ def test_twelve_data_collection_rejects_budget_overrun() -> None:
             request_batch=lambda *_args, **_kwargs: {},
             sleep=lambda _seconds: None,
         )
+
+
+def test_twelve_data_history_request_uses_explicit_output_size() -> None:
+    payload = json.loads((ROOT / "tests/fixtures/twelve_data/spy_daily.json").read_text())
+    captured: dict[str, object] = {}
+
+    def fake_request(
+        symbols: list[str],
+        *,
+        api_key: str,
+        timeout: float,
+        outputsize: int,
+    ) -> dict[str, object]:
+        captured["symbols"] = symbols
+        captured["outputsize"] = outputsize
+        return payload
+
+    collect_twelve_data_bars(
+        ["SPY"],
+        api_key="secret-key",
+        outputsize=5000,
+        request_batch=fake_request,
+        sleep=lambda _seconds: None,
+    )
+
+    assert captured == {"symbols": ["SPY"], "outputsize": 5000}

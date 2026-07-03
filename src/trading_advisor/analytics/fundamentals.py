@@ -54,6 +54,8 @@ def build_fundamental_snapshot(
     market_cap_millions: float | None = None,
     fetched_at: str | None = None,
     source_item_id: str | None = None,
+    period_end_hint: str | None = None,
+    as_of_date: str | None = None,
 ) -> FundamentalSnapshot | None:
     facts = companyfacts.get("facts")
     if not isinstance(facts, dict):
@@ -70,24 +72,57 @@ def build_fundamental_snapshot(
         name: _duration_series(taxonomy_facts, DURATION_TAGS[name][taxonomy])
         for name in DURATION_TAGS
     }
-    revenue_values, period_type = _aligned_duration(series["revenue"])
+    revenue_values, period_type = _aligned_duration(
+        series["revenue"],
+        period_end_hint=period_end_hint,
+    )
     if not revenue_values:
         return None
     period_end = max(str(value["end"]) for value in revenue_values)
     metrics: dict[str, float | None] = {}
+    provenance: dict[str, dict[str, object]] = {}
     aligned: dict[str, list[dict[str, Any]]] = {"revenue": revenue_values}
     for name, values in series.items():
         aligned[name] = _select_same_periods(values, revenue_values, period_type=period_type)
-        metrics[f"{name}_ttm"] = _sum_values(aligned[name])
+        metric_name = f"{name}_ttm"
+        metrics[metric_name] = _sum_values(aligned[name])
+        if aligned[name]:
+            provenance[metric_name] = _duration_provenance(
+                aligned[name],
+                taxonomy=taxonomy,
+                source_item_id=source_item_id,
+            )
     metrics["revenue_yoy_pct"] = _year_over_year(series["revenue"], revenue_values[-1])
     metrics["eps_yoy_pct"] = _year_over_year(series["diluted_eps"], _last(aligned["diluted_eps"]))
 
-    cash = _latest_instant(taxonomy_facts, INSTANT_TAGS["cash"][taxonomy])
-    debt_values = _latest_instant_values(taxonomy_facts, INSTANT_TAGS["debt"][taxonomy])
+    cash_values = _latest_instant_values(
+        taxonomy_facts,
+        INSTANT_TAGS["cash"][taxonomy],
+        period_end=period_end,
+    )
+    cash = cash_values[0]["value"] if cash_values else None
+    debt_entries = _latest_instant_values(
+        taxonomy_facts,
+        INSTANT_TAGS["debt"][taxonomy],
+        period_end=period_end,
+    )
+    debt_values = [entry["value"] for entry in debt_entries]
     debt = sum(debt_values) if debt_values else None
     metrics["cash"] = cash
     metrics["debt"] = debt
     metrics["net_cash"] = cash - debt if cash is not None and debt is not None else None
+    if cash_values:
+        provenance["cash"] = _instant_provenance(
+            cash_values,
+            taxonomy=taxonomy,
+            source_item_id=source_item_id,
+        )
+    if debt_entries:
+        provenance["debt"] = _instant_provenance(
+            debt_entries,
+            taxonomy=taxonomy,
+            source_item_id=source_item_id,
+        )
     ocf = metrics.get("operating_cash_flow_ttm")
     capex = metrics.get("capex_ttm")
     metrics["free_cash_flow_ttm"] = (
@@ -113,6 +148,15 @@ def build_fundamental_snapshot(
         metrics["price_to_earnings"] = None
         metrics["free_cash_flow_yield_pct"] = None
     created = fetched_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    provenance = {
+        name: {
+            **details,
+            "provider": "sec",
+            "fetched_at": created,
+        }
+        for name, details in provenance.items()
+    }
+    stale = _is_stale_period(period_end, period_type=period_type, as_of_date=as_of_date)
     normalized = symbol.strip().upper()
     return FundamentalSnapshot(
         id=f"fundamental-{normalized.lower()}-{period_end}",
@@ -124,6 +168,8 @@ def build_fundamental_snapshot(
         metrics=metrics,
         source_item_id=source_item_id,
         created_at=created,
+        metric_provenance=provenance,
+        is_stale=stale,
     )
 
 
@@ -146,23 +192,29 @@ def enrich_snapshot_valuation(
 
 
 def _duration_series(facts: dict[str, object], tags: tuple[str, ...]) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
     for tag in tags:
         fact = facts.get(tag)
         if not isinstance(fact, dict) or not isinstance(fact.get("units"), dict):
             continue
         units = fact["units"]
         assert isinstance(units, dict)
-        values = units.get("USD") or units.get("USD/shares")
-        if not isinstance(values, list):
-            continue
-        valid = [value for value in values if _valid_duration(value)]
-        if valid:
-            return _dedupe_periods(valid)
-    return []
+        for unit_name in ("USD", "USD/shares"):
+            values = units.get(unit_name)
+            if not isinstance(values, list):
+                continue
+            candidates.extend(
+                {**value, "_tag": tag, "_unit": unit_name}
+                for value in values
+                if isinstance(value, dict) and _valid_duration(value)
+            )
+    return _dedupe_periods(candidates)
 
 
 def _valid_duration(value: object) -> bool:
     if not isinstance(value, dict) or value.get("val") is None:
+        return False
+    if str(value.get("form", "")).upper() not in {"10-Q", "10-K", "20-F", "6-K"}:
         return False
     start = _date(value.get("start"))
     end = _date(value.get("end"))
@@ -180,13 +232,24 @@ def _dedupe_periods(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _aligned_duration(
     values: list[dict[str, Any]],
+    *,
+    period_end_hint: str | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    quarters = [value for value in values if _is_quarter(value)]
+    eligible = [
+        value
+        for value in values
+        if period_end_hint is None or str(value.get("end", "")) <= period_end_hint
+    ]
+    quarters = [value for value in eligible if _is_quarter(value)]
     if len(quarters) >= 4:
-        return quarters[-4:], "ttm"
-    annual = [value for value in values if _is_annual(value)]
+        selected = quarters[-4:]
+        if period_end_hint is None or str(selected[-1].get("end")) == period_end_hint:
+            return selected, "ttm"
+    annual = [value for value in eligible if _is_annual(value)]
     if annual:
-        return [annual[-1]], "annual"
+        selected = annual[-1]
+        if period_end_hint is None or str(selected.get("end")) == period_end_hint:
+            return [selected], "annual"
     return [], "unavailable"
 
 
@@ -244,13 +307,13 @@ def _year_over_year(values: list[dict[str, Any]], latest: dict[str, Any] | None)
     return ((float(latest["val"]) / prior_value) - 1) * 100 if prior_value else None
 
 
-def _latest_instant(facts: dict[str, object], tags: tuple[str, ...]) -> float | None:
-    values = _latest_instant_values(facts, tags)
-    return values[0] if values else None
-
-
-def _latest_instant_values(facts: dict[str, object], tags: tuple[str, ...]) -> list[float]:
-    values: list[tuple[str, float]] = []
+def _latest_instant_values(
+    facts: dict[str, object],
+    tags: tuple[str, ...],
+    *,
+    period_end: str,
+) -> list[dict[str, Any]]:
+    values: list[dict[str, Any]] = []
     for tag in tags:
         fact = facts.get(tag)
         if not isinstance(fact, dict) or not isinstance(fact.get("units"), dict):
@@ -260,18 +323,72 @@ def _latest_instant_values(facts: dict[str, object], tags: tuple[str, ...]) -> l
         raw_values = units.get("USD")
         if not isinstance(raw_values, list):
             continue
-        valid = [
+        valid: list[dict[str, Any]] = [
             value
             for value in raw_values
-            if isinstance(value, dict) and value.get("val") is not None and value.get("end")
+            if isinstance(value, dict)
+            and value.get("val") is not None
+            and str(value.get("end")) == period_end
         ]
         if valid:
-            latest = max(valid, key=lambda value: (str(value.get("end")), str(value.get("filed"))))
-            values.append((str(latest["end"]), float(latest["val"])))
-    if not values:
-        return []
-    latest_end = max(end for end, _value in values)
-    return [value for end, value in values if end == latest_end]
+            latest = max(valid, key=lambda value: str(value.get("filed", "")))
+            values.append(
+                {
+                    "value": float(latest["val"]),
+                    "tag": tag,
+                    "unit": "USD",
+                    "end": period_end,
+                    "form": latest.get("form"),
+                    "filed": latest.get("filed"),
+                }
+            )
+    return values
+
+
+def _duration_provenance(
+    values: list[dict[str, Any]],
+    *,
+    taxonomy: str,
+    source_item_id: str | None,
+) -> dict[str, object]:
+    tags = sorted({str(value.get("_tag")) for value in values if value.get("_tag")})
+    return {
+        "taxonomy": taxonomy,
+        "tag": tags[0] if len(tags) == 1 else tags,
+        "unit": values[-1].get("_unit"),
+        "period_start": values[0].get("start"),
+        "period_end": values[-1].get("end"),
+        "forms": sorted({str(value.get("form")) for value in values if value.get("form")}),
+        "source_item_id": source_item_id,
+    }
+
+
+def _instant_provenance(
+    values: list[dict[str, Any]],
+    *,
+    taxonomy: str,
+    source_item_id: str | None,
+) -> dict[str, object]:
+    tags = [str(value["tag"]) for value in values]
+    return {
+        "taxonomy": taxonomy,
+        "tag": tags[0] if len(tags) == 1 else tags,
+        "unit": "USD",
+        "period_end": values[0]["end"],
+        "forms": sorted({str(value.get("form")) for value in values if value.get("form")}),
+        "source_item_id": source_item_id,
+    }
+
+
+def _is_stale_period(period_end: str, *, period_type: str, as_of_date: str | None) -> bool:
+    if not as_of_date:
+        return False
+    try:
+        age = (date.fromisoformat(as_of_date) - date.fromisoformat(period_end)).days
+    except ValueError:
+        return True
+    maximum_age = 180 if period_type == "ttm" else 550
+    return age < 0 or age > maximum_age
 
 
 def _sum_values(values: list[dict[str, Any]]) -> float | None:

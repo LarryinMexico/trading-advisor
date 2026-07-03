@@ -25,6 +25,30 @@ def connect_database(path: Path) -> Iterator[sqlite3.Connection]:
 
 def initialize_database(conn: sqlite3.Connection, schema_path: Path) -> None:
     conn.executescript(schema_path.read_text())
+    _ensure_column(
+        conn,
+        table="fundamental_snapshot",
+        column="metric_provenance_json",
+        definition="TEXT NOT NULL DEFAULT '{}'",
+    )
+    _ensure_column(
+        conn,
+        table="fundamental_snapshot",
+        column="is_stale",
+        definition="INTEGER NOT NULL DEFAULT 0",
+    )
+
+
+def _ensure_column(
+    conn: sqlite3.Connection,
+    *,
+    table: str,
+    column: str,
+    definition: str,
+) -> None:
+    columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def upsert_source_items(conn: sqlite3.Connection, items: list[SourceItem]) -> None:
@@ -233,13 +257,15 @@ def upsert_fundamental_snapshots(
         """
         INSERT INTO fundamental_snapshot (
           id, symbol, period_end, period_type, taxonomy, currency,
-          metrics_json, source_item_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          metrics_json, metric_provenance_json, is_stale, source_item_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           period_type = excluded.period_type,
           taxonomy = excluded.taxonomy,
           currency = excluded.currency,
           metrics_json = excluded.metrics_json,
+          metric_provenance_json = excluded.metric_provenance_json,
+          is_stale = excluded.is_stale,
           source_item_id = excluded.source_item_id,
           created_at = excluded.created_at
         """,
@@ -252,6 +278,8 @@ def upsert_fundamental_snapshots(
                 snapshot.taxonomy,
                 snapshot.currency,
                 json.dumps(snapshot.metrics, sort_keys=True),
+                json.dumps(snapshot.metric_provenance or {}, sort_keys=True),
+                int(snapshot.is_stale),
                 snapshot.source_item_id,
                 snapshot.created_at,
             )
@@ -268,7 +296,7 @@ def load_latest_fundamental_snapshot(
     row = conn.execute(
         """
         SELECT id, symbol, period_end, period_type, taxonomy, currency,
-               metrics_json, source_item_id, created_at
+               metrics_json, metric_provenance_json, is_stale, source_item_id, created_at
         FROM fundamental_snapshot
         WHERE symbol = ?
         ORDER BY period_end DESC, created_at DESC
@@ -288,6 +316,8 @@ def load_latest_fundamental_snapshot(
         metrics=json.loads(row["metrics_json"]),
         source_item_id=row["source_item_id"],
         created_at=row["created_at"],
+        metric_provenance=json.loads(row["metric_provenance_json"]),
+        is_stale=bool(row["is_stale"]),
     )
 
 

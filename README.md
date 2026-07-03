@@ -54,6 +54,74 @@ Live report JSON includes deterministic market regime, technical metrics, aligne
 quant scores, source catalog, provider health, and strict-schema Groq synthesis. Groq may add a
 second opinion but cannot change quant scores, quant stances, source attribution, or market data.
 
+## How Quant Scores Work
+
+The report uses deterministic, explainable rules. These scores are research diagnostics: they are
+not a probability of profit, a forecast return, or a substitute for independent investment
+judgment. The current weights and thresholds are heuristic until the walk-forward calibration
+workflow demonstrates stable out-of-sample predictive value.
+
+### Market Regime
+
+The market regime combines six signals: trend, breadth, credit, rates, volatility, and sectors.
+Each available signal contributes `-1`, `0`, or `+1`, so the total ranges from `-6` to `+6`.
+`score >= 2` is `risk-on`, `score <= -2` is `risk-off`, and the remaining range is `neutral`.
+Agreement is the larger of the positive or negative signal counts divided by the number of
+available signals. For example, a score of `+4` with four positive and two neutral signals is
+displayed as "4 of 6 signals positive", not as a percentage return.
+
+### Daily Tactical Score
+
+Every dimension ranges from `-100` to `+100`. The weighted sum therefore also ranges from `-100`
+to `+100`.
+
+| Dimension | Weight |
+| --- | ---: |
+| `trend` | 25% |
+| `relative_strength` | 20% |
+| `momentum` | 15% |
+| `volume_volatility` | 10% |
+| `events` | 20% |
+| `regime` | 10% |
+
+If data coverage is below `0.75`, the stance is forced to `watch`. Otherwise, scores at or above
+`+25` map to `buy`, scores at or below `-25` map to `sell`, and scores between those thresholds
+map to `watch`. A score exactly at a threshold is a borderline signal, not a strong conviction.
+
+Example calculations from the current rules:
+
+```text
+AAPL: trend +25 + relative strength +10 + regime +10 = +45 (buy)
+QQQ:  trend -12.5 + relative strength -10 + momentum -15 + regime +10 = -27.5 (sell)
+```
+
+### Weekly Strategic Score
+
+The weekly score uses period-aligned fundamentals and medium-term context:
+
+| Dimension | Weight |
+| --- | ---: |
+| `growth` | 20% |
+| `profitability_cashflow` | 20% |
+| `balance_sheet` | 15% |
+| `valuation` | 15% |
+| `catalysts` | 10% |
+| `medium_trend` | 10% |
+| `macro` | 10% |
+
+### Signal Quality
+
+The internal `confidence` field is shown to readers as signal quality. It is calculated as:
+
+```text
+min(0.95, coverage * freshness * non-zero signal agreement)
+```
+
+Coverage measures which required inputs are available, freshness penalizes stale market data,
+and agreement measures whether the non-zero dimensions point in the same direction. A value of
+`0.95` means that the available inputs are fresh and internally consistent; it does not mean that
+the ticker has a 95% chance of rising or that the recommendation has a 95% historical hit rate.
+
 ## Configuration
 
 - `config/watchlist.yml` is intentionally user-owned and should not be hardcoded in Python.
@@ -79,6 +147,18 @@ The V0 watchlist is US-listed and research-oriented. It includes `NBIS` for Nebi
 - CNBC Markets RSS: fallback news that still requires ticker or configured alias matching.
 
 No live provider is called unless `--use-live-data` or a source-specific opt-in flag is passed.
+
+SEC fundamentals can be cross-checked manually against EdgarTools without adding it to the
+scheduled runtime:
+
+```bash
+uv sync --extra validation --dev
+uv run python scripts/validate_sec_fundamentals.py \
+  --symbols AAPL,MSFT,META,AVGO,JPM,NBIS
+```
+
+This command is a validation oracle for period ends and key values. The production parser remains
+the lightweight implementation in this repository.
 
 ## Weekly Report
 
@@ -141,6 +221,24 @@ uv run python scripts/check_groq_models.py
 The scheduled workflow uses `openai/gpt-oss-120b` through Groq free-tier access. Model
 availability remains provider-controlled; `scripts/check_groq_models.py` verifies the current
 key before use.
+
+## Quant Calibration
+
+The deterministic score can be evaluated without enabling execution or portfolio simulation. The
+calibration command optionally backfills up to five years of Twelve Data daily bars, then writes an
+ignored point-in-time manifest with 5D/20D forward returns, rank IC, ICIR, stance hit rates,
+score-bucket results, and expanding walk-forward folds:
+
+```bash
+uv run python scripts/calibrate_quant_scores.py --fetch-live
+```
+
+The command requires at least 756 SPY sessions and does not tune weights or thresholds. Its
+`price-regime-only` scope deliberately excludes historical news and filing signals unless those
+point-in-time datasets are added later. A failed or insufficient result must not be presented as
+validated predictive performance. Pass the resulting manifest to a report command with
+`--calibration-manifest`; a manifest marked `failed` keeps factor diagnostics but forces the
+deterministic stance to `watch`.
 
 ## Agent-local Guidance
 

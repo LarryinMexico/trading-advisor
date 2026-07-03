@@ -64,6 +64,14 @@ def test_fundamental_snapshot_round_trip(tmp_path: Path) -> None:
         metrics={"revenue_ttm": 100.0, "free_cash_flow_ttm": 20.0},
         source_item_id=None,
         created_at="2026-04-30T08:00:00+08:00",
+        metric_provenance={
+            "revenue_ttm": {
+                "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+                "period_end": "2026-03-31",
+                "unit": "USD",
+            }
+        },
+        is_stale=True,
     )
     with connect_database(tmp_path / "app.db") as conn:
         initialize_database(conn, ROOT / "db/schema.sql")
@@ -71,6 +79,41 @@ def test_fundamental_snapshot_round_trip(tmp_path: Path) -> None:
         loaded = load_latest_fundamental_snapshot(conn, symbol="MSFT")
 
     assert loaded == snapshot
+
+
+def test_fundamental_snapshots_append_point_in_time_versions(tmp_path: Path) -> None:
+    first = FundamentalSnapshot(
+        id="fundamental-msft-2026-03-31-asof-2026-07-01",
+        symbol="MSFT",
+        period_end="2026-03-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 100.0},
+        source_item_id=None,
+        created_at="2026-07-01T08:00:00+08:00",
+        metric_provenance={},
+    )
+    second = FundamentalSnapshot(
+        id="fundamental-msft-2026-03-31-asof-2026-07-02",
+        symbol="MSFT",
+        period_end="2026-03-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 101.0},
+        source_item_id=None,
+        created_at="2026-07-02T08:00:00+08:00",
+        metric_provenance={},
+    )
+    with connect_database(tmp_path / "app.db") as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_fundamental_snapshots(conn, [first, second])
+        count = conn.execute("SELECT COUNT(*) FROM fundamental_snapshot").fetchone()[0]
+        loaded = load_latest_fundamental_snapshot(conn, symbol="MSFT")
+
+    assert count == 2
+    assert loaded == second
 
 
 def test_finnhub_market_cap_cache_respects_seven_day_ttl(tmp_path: Path) -> None:

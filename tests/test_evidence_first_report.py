@@ -98,6 +98,67 @@ def test_weekly_evidence_report_uses_strategic_score() -> None:
     assert "growth" in row["strategic_score_dimensions"]
 
 
+def test_stale_fundamentals_do_not_increase_coverage_or_strategic_score() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {symbol: _bars(symbol, step=1) for symbol in set(["NVDA", *universe.all_symbols])}
+    stale = FundamentalSnapshot(
+        id="fundamental-nvda-2018-12-31",
+        symbol="NVDA",
+        period_end="2018-12-31",
+        period_type="annual",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_yoy_pct": 100.0, "net_income_ttm": 100.0},
+        source_item_id="sec-nvda-old",
+        created_at="2026-07-01T08:00:00+08:00",
+        is_stale=True,
+    )
+
+    payload = build_evidence_first_payload(
+        items=[],
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={"NVDA": stale},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="weekly",
+        report_date="2026-07-03",
+    )
+
+    row = payload["tickers"][0]
+    assert row["coverage"] == 0.8
+    assert row["fundamental_is_stale"] is True
+    assert row["strategic_score_dimensions"]["growth"] == 0.0
+
+
+def test_failed_calibration_downgrades_stance_but_keeps_factor_score() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {
+        symbol: _bars(symbol, step=2 if symbol == "NVDA" else 1)
+        for symbol in set(["NVDA", *universe.all_symbols])
+    }
+
+    payload = build_evidence_first_payload(
+        items=[],
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="daily",
+        report_date="2026-07-03",
+        calibration_status="failed",
+    )
+
+    row = payload["tickers"][0]
+    assert row["score"] >= 25
+    assert row["tactical_stance"] == "buy"
+    assert row["quant_stance"] == "watch"
+    assert payload["quant_calibration_status"] == "failed"
+
+
 def _bars(symbol: str, *, step: float) -> list[MarketBar]:
     bars = []
     start = date(2026, 4, 1)

@@ -18,6 +18,7 @@ def test_finnhub_company_news_preserves_source_metadata() -> None:
                 "url": "https://example.test/nvda-platform",
             }
         ],
+        aliases=("NVIDIA",),
         fetched_at="2026-07-01T08:00:00+08:00",
     )
 
@@ -26,6 +27,53 @@ def test_finnhub_company_news_preserves_source_metadata() -> None:
     assert items[0].symbols == ("NVDA",)
     assert items[0].url == "https://example.test/nvda-platform"
     assert items[0].raw["source"] == "Reuters"
+
+
+def test_finnhub_company_news_rejects_provider_tag_without_entity_match() -> None:
+    items = parse_company_news(
+        "NVDA",
+        [
+            {
+                "id": 12,
+                "datetime": 1782864000,
+                "headline": "Space company schedules another rocket launch",
+                "summary": "The private company will launch a satellite next week.",
+                "source": "Example",
+                "url": "https://example.test/space",
+            }
+        ],
+        aliases=("NVIDIA",),
+    )
+
+    assert items == []
+
+
+def test_finnhub_company_news_dedupes_near_titles_and_caps_results() -> None:
+    payload = [
+        {
+            "id": index,
+            "datetime": 1782864000 + index,
+            "headline": (
+                "NVIDIA launches new enterprise AI platform"
+                if index == 0
+                else "NVIDIA launches a new enterprise AI platform"
+                if index == 1
+                else f"NVIDIA update number {index}"
+            ),
+            "summary": "NVIDIA announced an update.",
+            "source": "Reuters",
+            "url": f"https://example.test/nvidia-{index}",
+        }
+        for index in range(8)
+    ]
+
+    items = parse_company_news("NVDA", payload, aliases=("NVIDIA",), max_items=5)
+
+    assert len(items) == 5
+    assert not {
+        "NVIDIA launches new enterprise AI platform",
+        "NVIDIA launches a new enterprise AI platform",
+    }.issubset({item.title for item in items})
 
 
 def test_finnhub_market_news_is_market_context() -> None:

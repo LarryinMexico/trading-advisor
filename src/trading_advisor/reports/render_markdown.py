@@ -7,7 +7,7 @@ def render_markdown(payload: dict[str, object]) -> str:
         "",
         "## Watchlist",
         "",
-        "| Symbol | Stance | Horizon | Confidence | Rationale | Evidence | Risks |",
+        "| Symbol | Stance | Horizon | Signal Quality | Rationale | Evidence | Risks |",
         "| --- | --- | --- | ---: | --- | --- | --- |",
     ]
     for row in payload["tickers"]:

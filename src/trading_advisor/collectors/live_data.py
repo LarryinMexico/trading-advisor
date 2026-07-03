@@ -26,7 +26,13 @@ from trading_advisor.collectors.twelve_data import (
     collect_twelve_data_bars,
 )
 from trading_advisor.collectors.yahoo import collect_yahoo_bars
-from trading_advisor.models import FundamentalSnapshot, MarketBar, ProviderRun, SourceItem
+from trading_advisor.models import (
+    FundamentalSnapshot,
+    MarketBar,
+    ProviderResult,
+    ProviderRun,
+    SourceItem,
+)
 from trading_advisor.settings import MarketUniverseConfig, SymbolConfig
 
 
@@ -45,6 +51,7 @@ class ResearchCollectionResult:
     fundamentals_by_symbol: dict[str, FundamentalSnapshot]
     health: list[ProviderRun]
     warnings: list[str]
+    provider_results: tuple[ProviderResult[SourceItem], ...]
 
 
 def collect_market_data(
@@ -139,6 +146,7 @@ def collect_research_data(
 
     finnhub_items, market_caps, finnhub_health, finnhub_warnings = _collect_finnhub(
         watchlist,
+        symbol_config=symbol_config,
         report_date=report_date,
         cached_market_caps=cached_market_caps or {},
     )
@@ -181,7 +189,37 @@ def collect_research_data(
         fundamentals_by_symbol=fundamentals,
         health=health,
         warnings=warnings,
+        provider_results=_provider_results(items, health=health, report_date=report_date),
     )
+
+
+def _provider_results(
+    items: list[SourceItem],
+    *,
+    health: list[ProviderRun],
+    report_date: str,
+) -> tuple[ProviderResult[SourceItem], ...]:
+    aliases = {
+        "market-data": {"twelve-data", "yahoo"},
+        "finnhub": {"finnhub"},
+        "sec": {"sec"},
+        "fred": {"fred"},
+        "bls": {"bls"},
+    }
+    results: list[ProviderResult[SourceItem]] = []
+    for run in health:
+        providers = aliases.get(run.provider, {run.provider})
+        records = tuple(item for item in items if item.provider in providers)
+        fetched_at = max((item.fetched_at for item in records), default=f"{report_date}T00:00:00")
+        results.append(
+            ProviderResult.from_run(
+                run,
+                as_of=report_date,
+                fetched_at=fetched_at,
+                records=records,
+            )
+        )
+    return tuple(results)
 
 
 def market_bars_source_item(bars: list[MarketBar]) -> SourceItem:
@@ -218,6 +256,7 @@ def market_bars_source_item(bars: list[MarketBar]) -> SourceItem:
 def _collect_finnhub(
     watchlist: list[str],
     *,
+    symbol_config: SymbolConfig,
     report_date: str,
     cached_market_caps: dict[str, float],
 ) -> tuple[list[SourceItem], dict[str, float], ProviderRun, list[str]]:
@@ -250,7 +289,11 @@ def _collect_finnhub(
             {"symbol": symbol, "from": date_from, "to": date_to},
         )
         if payload is not None:
-            items.extend(parse_company_news(symbol, payload))
+            aliases = (
+                symbol_config.company_name_by_symbol.get(symbol, symbol),
+                *symbol_config.aliases_by_symbol.get(symbol, ()),
+            )
+            items.extend(parse_company_news(symbol, payload, aliases=aliases, max_items=5))
     market_news = request("news", {"category": "general"})
     if market_news is not None:
         items.extend(parse_market_news(market_news))
@@ -448,7 +491,7 @@ def _snapshot_is_fresh(
     report_date: str,
     ttl_days: int = 7,
 ) -> bool:
-    if snapshot is None:
+    if snapshot is None or snapshot.is_stale:
         return False
     try:
         created = datetime.fromisoformat(snapshot.created_at.replace("Z", "+00:00")).date()

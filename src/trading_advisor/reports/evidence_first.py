@@ -27,6 +27,7 @@ def build_evidence_first_payload(
     report_type: str,
     report_date: str,
     timezone: str = "Asia/Taipei",
+    calibration_status: str = "unvalidated",
 ) -> dict[str, object]:
     live_items = [item for item in items if item.provider not in {"fixture", "local-fixture"}]
     market_items = [market_bars_source_item(bars) for bars in bars_by_symbol.values() if bars]
@@ -57,6 +58,7 @@ def build_evidence_first_payload(
             report_date=report_date,
             company_name=symbol_config.company_name_by_symbol.get(symbol, symbol),
             report_type=report_type,
+            calibration_status=calibration_status,
         )
         for symbol in watchlist
     ]
@@ -87,6 +89,7 @@ def build_evidence_first_payload(
             },
             "macro": _macro_snapshot(all_items),
         },
+        "quant_calibration_status": calibration_status,
         "warnings": _warnings(rows, regime),
         "tickers": rows,
         "source_catalog": [_catalog_item(item) for item in all_items],
@@ -105,7 +108,9 @@ def _ticker_row(
     report_date: str,
     company_name: str,
     report_type: str,
+    calibration_status: str,
 ) -> dict[str, object]:
+    usable_fundamental = fundamental if fundamental and not fundamental.is_stale else None
     matches = select_evidence_for_symbol(symbol, items, max_direct=5, max_market_context=3)
     source_ids = [match.source_item.id for match in matches]
     evidence = [match.source_item.summary for match in matches]
@@ -119,7 +124,7 @@ def _ticker_row(
         coverage += 0.8
     if non_market_direct:
         coverage += 0.1
-    if fundamental:
+    if usable_fundamental:
         coverage += 0.1
     freshness = _freshness(metrics, report_date)
     event_score = _event_score(non_market_direct)
@@ -142,13 +147,13 @@ def _ticker_row(
             "invalidation_condition": "行情資料不足，無法建立失效條件。",
         }
     tactical_stance = str(signal["stance"])
-    stance = tactical_stance
+    stance = "watch" if calibration_status == "failed" else tactical_stance
     strategic_dimensions: dict[str, float] = {}
     strategic_score: float | None = None
     horizon = "swing"
     if report_type == "weekly":
         components, strategic_coverage = derive_strategic_components(
-            fundamental.metrics if fundamental else {},
+            usable_fundamental.metrics if usable_fundamental else {},
             tactical_score=float(signal["score"]),
             event_score=event_score,
             market_regime=market_regime,
@@ -159,7 +164,7 @@ def _ticker_row(
             coverage=strategic_coverage,
             freshness=freshness,
         )
-        stance = str(strategic["stance"])
+        stance = "watch" if calibration_status == "failed" else str(strategic["stance"])
         strategic_score = float(strategic["score"])
         strategic_dimensions = dict(strategic["dimensions"])
         signal = {**signal, "score": strategic["score"], "confidence": strategic["confidence"]}
@@ -173,6 +178,8 @@ def _ticker_row(
         risks.append("行情新鮮度不足，判斷可信度已下調。")
     if not non_market_direct:
         risks.append("目前缺少高相關個股事件或新聞證據。")
+    if calibration_status == "failed":
+        risks.append("歷史校準未顯示穩定預測力，stance 已降級為 watch。")
     return {
         "symbol": symbol,
         "company_name": company_name,
@@ -188,10 +195,12 @@ def _ticker_row(
         "risks": risks,
         "source_ids": source_ids,
         "market_metrics": metrics or {},
-        "fundamentals": fundamental.metrics if fundamental else {},
+        "fundamentals": usable_fundamental.metrics if usable_fundamental else {},
         "fundamental_period_end": fundamental.period_end if fundamental else None,
         "fundamental_period_type": fundamental.period_type if fundamental else "unavailable",
         "fundamental_taxonomy": fundamental.taxonomy if fundamental else None,
+        "fundamental_is_stale": fundamental.is_stale if fundamental else False,
+        "fundamental_provenance": fundamental.metric_provenance if fundamental else {},
         "trigger_condition": signal["trigger_condition"],
         "invalidation_condition": signal["invalidation_condition"],
         "score_dimensions": signal["dimensions"],
@@ -254,6 +263,7 @@ def _catalog_item(item: SourceItem) -> dict[str, object]:
         "published_at": item.published_at,
         "symbols": list(item.symbols),
         "causal_link_explicit": item.raw.get("causal_link_explicit") is True,
+        "period_valid": item.raw.get("period_valid"),
     }
 
 

@@ -10,6 +10,9 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = []
+validation = [
+  "edgartools>=5.31,<6",
+]
 
 [dependency-groups]
 dev = [

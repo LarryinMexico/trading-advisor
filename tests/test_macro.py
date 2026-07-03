@@ -20,6 +20,8 @@ def test_fred_observations_skip_missing_values_and_keep_latest_change() -> None:
     assert item.raw["latest_value"] == 4.31
     assert item.raw["change"] == 0.06
     assert item.published_at == "2026-06-30"
+    assert item.id == "fred-dgs10-2026-06-30-asof-2026-07-01"
+    assert item.raw["observed_at"] == "2026-07-01T08:00:00+08:00"
 
 
 def test_bls_calendar_keeps_only_market_relevant_events() -> None:

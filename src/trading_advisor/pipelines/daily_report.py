@@ -4,6 +4,7 @@ import argparse
 from datetime import date
 from pathlib import Path
 
+from trading_advisor.analytics.calibration import load_calibration_status
 from trading_advisor.collectors.fixtures import load_fixture_source_items
 from trading_advisor.collectors.live_data import collect_research_data
 from trading_advisor.collectors.rss import collect_rss_url_items, load_rss_xml_path_items
@@ -29,7 +30,7 @@ from trading_advisor.db import (
 from trading_advisor.llm.investment_synthesis import add_investment_synthesis_to_payload
 from trading_advisor.llm.synthesis import add_synthesis_to_payload
 from trading_advisor.memory.retrieval import index_source_items
-from trading_advisor.models import PipelineResult
+from trading_advisor.models import PipelineResult, ProviderResult
 from trading_advisor.reports.builder import build_watchlist_report_payload
 from trading_advisor.reports.evidence_first import build_evidence_first_payload
 from trading_advisor.reports.render_html import render_html
@@ -47,6 +48,24 @@ from trading_advisor.settings import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def _serialize_provider_result(result: ProviderResult[object]) -> dict[str, object]:
+    return {
+        "provider": result.provider,
+        "status": result.status,
+        "as_of": result.as_of,
+        "fetched_at": result.fetched_at,
+        "requests_used": result.requests_used,
+        "expected_count": result.expected_count,
+        "succeeded_count": result.succeeded_count,
+        "fallback_count": result.fallback_count,
+        "coverage": result.coverage,
+        "freshness": result.freshness,
+        "latest_data_at": result.latest_data_at,
+        "warnings": list(result.warnings),
+        "record_count": len(result.records),
+    }
 
 
 def run_daily_report(
@@ -74,6 +93,7 @@ def run_daily_report(
     output_dir: Path = Path("output"),
     db_path: Path = Path("data/app.db"),
     report_date: str | None = None,
+    calibration_manifest_path: Path | None = None,
 ) -> PipelineResult:
     report_date = report_date or date.today().isoformat()
     schema_path = ROOT / "db/schema.sql"
@@ -83,6 +103,7 @@ def run_daily_report(
     rss_feeds = load_rss_feed_config(rss_feeds_path)
     market_universe = load_market_universe_config(market_universe_path)
     provider_config = load_provider_config(providers_path, allow_env_overrides=True)
+    calibration_status = load_calibration_status(calibration_manifest_path)
     if not watchlist.tickers:
         raise ValueError("config/watchlist.yml must contain at least one ticker")
 
@@ -91,6 +112,7 @@ def run_daily_report(
     bars_by_symbol = {}
     fundamentals_by_symbol = {}
     provider_health = []
+    provider_results: list[ProviderResult[object]] = []
     if use_live_data:
         with connect_database(db_path) as cache_conn:
             initialize_database(cache_conn, schema_path)
@@ -122,6 +144,7 @@ def run_daily_report(
         bars_by_symbol.update(live_result.bars_by_symbol)
         fundamentals_by_symbol.update(live_result.fundamentals_by_symbol)
         provider_health.extend(live_result.health)
+        provider_results.extend(live_result.provider_results)
         report_warnings.extend(live_result.warnings)
     if stooq_csv_dir is not None:
         items.extend(load_stooq_csv_dir_items(watchlist.tickers, stooq_csv_dir))
@@ -202,6 +225,7 @@ def run_daily_report(
                 universe=market_universe,
                 report_type="daily",
                 report_date=report_date,
+                calibration_status=calibration_status,
             )
             _add_latest_weekly_stances(
                 payload,
@@ -220,7 +244,11 @@ def run_daily_report(
             )
         payload["live_data_required"] = use_live_data
         payload["evidence_first_required"] = use_live_data
-        payload["data_health"] = [health.__dict__ for health in provider_health]
+        payload["data_health"] = (
+            [_serialize_provider_result(result) for result in provider_results]
+            if provider_results
+            else [health.__dict__ for health in provider_health]
+        )
         payload["warnings"] = [*payload.get("warnings", []), *report_warnings]
         if bars_by_symbol:
             add_investment_synthesis_to_payload(
@@ -293,6 +321,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--db-path", type=Path, default=Path("data/app.db"))
     parser.add_argument("--report-date", default=None)
+    parser.add_argument("--calibration-manifest", type=Path, default=None)
     args = parser.parse_args()
     result = run_daily_report(
         watchlist_path=args.watchlist_path,
@@ -318,6 +347,7 @@ def main() -> None:
         output_dir=args.output_dir,
         db_path=args.db_path,
         report_date=args.report_date,
+        calibration_manifest_path=args.calibration_manifest,
     )
     print(f"Wrote {result.json_path}")
     print(f"Wrote {result.html_path}")

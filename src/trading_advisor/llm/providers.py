@@ -13,6 +13,9 @@ class ProviderCallError(RuntimeError):
     """Raised when an optional live LLM provider cannot return usable text."""
 
 
+GROQ_MAX_COMPLETION_TOKENS = 1500
+
+
 @dataclass(frozen=True)
 class SelectedProvider:
     name: str
@@ -91,7 +94,7 @@ def _request_groq(
     base_url = (provider.definition.base_url or "https://api.groq.com/openai/v1").rstrip("/")
     body = {
         "model": model_name,
-        "max_completion_tokens": 2100,
+        "max_completion_tokens": GROQ_MAX_COMPLETION_TOKENS,
         "reasoning_effort": "low",
         "messages": [
             {

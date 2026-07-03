@@ -40,7 +40,7 @@ def parse_fred_observations(
     change = round(latest_value - previous_value, 6)
     fetched = fetched_at or datetime.now().astimezone().isoformat(timespec="seconds")
     return SourceItem(
-        id=f"fred-{series_id.lower()}-{latest_date}",
+        id=f"fred-{series_id.lower()}-{latest_date}-asof-{fetched[:10]}",
         source_type="macro",
         provider="fred",
         external_id=series_id,
@@ -57,6 +57,7 @@ def parse_fred_observations(
             "change": change,
             "observations": valid,
             "market_context": True,
+            "observed_at": fetched,
         },
     )
 

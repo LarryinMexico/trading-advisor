@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -178,23 +178,65 @@ def collect_sec_live_result(
         except SecConfigError:
             warnings.append(f"SEC companyfacts unavailable for {symbol}.")
         else:
-            items.extend(
-                _parse_companyfacts(
-                    symbol=symbol,
-                    cik=normalized_cik,
-                    companyfacts=companyfacts,
-                )
+            period_end_hint = _latest_financial_period(
+                submissions if "submissions" in locals() else {},
+                as_of_date=as_of_date or date.today().isoformat(),
             )
             snapshot = build_fundamental_snapshot(
                 symbol,
                 companyfacts,
-                source_item_id=(
-                    items[-1].id if items and items[-1].source_type == "fundamentals" else None
-                ),
+                period_end_hint=period_end_hint,
+                as_of_date=as_of_date or date.today().isoformat(),
             )
             if snapshot is not None:
+                report_as_of = as_of_date or date.today().isoformat()
+                source_id = (
+                    f"sec-{symbol.lower()}-companyfacts-{snapshot.period_end}-asof-{report_as_of}"
+                )
+                provenance = {
+                    name: {**details, "source_item_id": source_id}
+                    for name, details in (snapshot.metric_provenance or {}).items()
+                }
+                snapshot = replace(
+                    snapshot,
+                    id=f"{snapshot.id}-asof-{report_as_of}",
+                    source_item_id=source_id,
+                    metric_provenance=provenance,
+                )
+                items.append(_snapshot_source_item(snapshot, cik=normalized_cik))
                 fundamentals.append(snapshot)
+            else:
+                items.extend(
+                    _parse_companyfacts(
+                        symbol=symbol,
+                        cik=normalized_cik,
+                        companyfacts=companyfacts,
+                    )
+                )
+                warnings.append(f"SEC companyfacts could not be period-aligned for {symbol}.")
     return SecSourceResult(items=items, warnings=warnings, fundamentals=fundamentals)
+
+
+def _latest_financial_period(
+    submissions: dict[str, object],
+    *,
+    as_of_date: str,
+) -> str | None:
+    filings = submissions.get("filings")
+    recent = filings.get("recent") if isinstance(filings, dict) else None
+    if not isinstance(recent, dict):
+        return None
+    forms = _list(recent.get("form"))
+    report_dates = _list(recent.get("reportDate"))
+    filing_dates = _list(recent.get("filingDate"))
+    candidates = [
+        _at(report_dates, index)
+        for index, form in enumerate(forms)
+        if str(form).upper() in {"10-Q", "10-K", "20-F"}
+        and _at(report_dates, index)
+        and _at(filing_dates, index) <= as_of_date
+    ]
+    return max(candidates, default=None)
 
 
 def _parse_submissions(
@@ -329,9 +371,57 @@ def _parse_companyfacts(
             + "; ".join(summary_parts)
             + ".",
             symbols=(symbol.upper(),),
-            raw={"cik": normalized_cik, "metrics": metrics},
+            raw={
+                "cik": normalized_cik,
+                "metrics": metrics,
+                "period_valid": False,
+            },
         )
     ]
+
+
+def _snapshot_source_item(snapshot: FundamentalSnapshot, *, cik: str) -> SourceItem:
+    labels = {
+        "revenue_ttm": "revenue",
+        "net_income_ttm": "net income",
+        "diluted_eps_ttm": "diluted EPS",
+        "operating_cash_flow_ttm": "operating cash flow",
+        "capex_ttm": "capex",
+        "cash": "cash",
+        "debt": "debt",
+    }
+    summary_parts = [
+        f"{label} {_format_value(value, 'USD/shares' if name == 'diluted_eps_ttm' else 'USD')}"
+        for name, label in labels.items()
+        if isinstance((value := snapshot.metrics.get(name)), int | float)
+    ]
+    normalized_cik = normalize_cik(cik)
+    return SourceItem(
+        id=snapshot.source_item_id
+        or f"sec-{snapshot.symbol.lower()}-companyfacts-{snapshot.period_end}",
+        source_type="fundamentals",
+        provider="sec",
+        external_id=f"companyfacts:{normalized_cik}:{snapshot.period_end}",
+        url=f"https://data.sec.gov/api/xbrl/companyfacts/CIK{normalized_cik}.json",
+        title=f"{snapshot.symbol} SEC period-aligned company facts",
+        published_at=snapshot.period_end,
+        fetched_at=snapshot.created_at,
+        summary=(
+            f"{snapshot.symbol} period-aligned SEC facts through {snapshot.period_end}: "
+            + "; ".join(summary_parts)
+            + "."
+        ),
+        symbols=(snapshot.symbol,),
+        raw={
+            "cik": normalized_cik,
+            "period_end": snapshot.period_end,
+            "period_type": snapshot.period_type,
+            "taxonomy": snapshot.taxonomy,
+            "period_valid": not snapshot.is_stale,
+            "metrics": snapshot.metrics,
+            "metric_provenance": snapshot.metric_provenance or {},
+        },
+    )
 
 
 def _latest_metric(

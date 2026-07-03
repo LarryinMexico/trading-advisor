@@ -35,8 +35,12 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
 
     assert payload["report_type"] == "sample"
     assert {row["symbol"] for row in payload["tickers"]} == {"MSFT", "TSLA", "SPY"}
-    assert "| Symbol | Stance | Horizon | Confidence | Rationale | Evidence | Risks |" in markdown
+    assert (
+        "| Symbol | Stance | Horizon | Signal Quality | Rationale | Evidence | Risks |" in markdown
+    )
     assert 'class="watchlist-table"' in html
+    assert "Signal Quality" in html
+    assert ">Confidence<" not in html
     assert "<style>" in html
     assert "groq" in html
     assert "openai/gpt-oss-120b" in html
@@ -57,9 +61,17 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
         "generated_at": "2026-06-08T08:00:00+08:00",
         "market_overview": {
             "regime": "risk-on",
-            "score": 42.0,
+            "score": 4.0,
             "coverage": 1.0,
-            "agreement": 0.8,
+            "agreement": 0.667,
+            "signals": {
+                "trend": 1,
+                "breadth": 1,
+                "credit": 1,
+                "rates": 0,
+                "volatility": 0,
+                "sectors": 1,
+            },
             "benchmarks": {
                 "SPY": {"return_1d_pct": 1.2, "latest_close": 610.0},
                 "QQQ": {"return_1d_pct": 1.8, "latest_close": 550.0},
@@ -142,6 +154,9 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "總成本" not in html
     assert "重點行動板" in html
     assert "完整觀察清單" in html
+    assert "資料／訊號品質" in html
+    assert "6 項中" in html
+    assert "潛在觸發" in html
     assert "風險與資料品質" in html
     assert "https://example.com/msft" in html
     assert "附件" not in html

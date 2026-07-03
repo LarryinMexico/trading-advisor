@@ -164,6 +164,61 @@ def test_sec_companyfacts_failure_keeps_submission_items(
     assert result.warnings == ["SEC companyfacts unavailable for MSFT."]
 
 
+def test_sec_snapshot_anchors_to_latest_financial_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submissions = json.loads((ROOT / "tests/fixtures/sec/submissions_msft.json").read_text())
+    companyfacts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            _quarter("2025-04-01", "2025-06-30", 100, "CY2025Q2"),
+                            _quarter("2025-07-01", "2025-09-30", 110, "CY2025Q3"),
+                            _quarter("2025-10-01", "2025-12-31", 120, "CY2025Q4"),
+                            _quarter("2026-01-01", "2026-03-31", 130, "CY2026Q1"),
+                            _quarter("2026-04-01", "2026-06-30", 999, "CY2026Q2"),
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    payloads = [submissions, companyfacts]
+
+    monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor test@example.com")
+    monkeypatch.setenv("MAX_SEC_REQUESTS_PER_RUN", "2")
+    monkeypatch.setattr(
+        "trading_advisor.collectors.sec._request_json",
+        lambda *_args, **_kwargs: payloads.pop(0),
+    )
+
+    result = collect_sec_live_result(
+        symbol="MSFT",
+        cik="0000789019",
+        forms=("10-Q", "8-K"),
+        lookback_days=90,
+        as_of_date="2026-07-03",
+    )
+
+    assert result.fundamentals[0].period_end == "2026-03-31"
+    assert result.fundamentals[0].metrics["revenue_ttm"] == 460.0
+    assert result.fundamentals[0].id.endswith("-asof-2026-07-03")
+    assert result.items[-1].id.endswith("-asof-2026-07-03")
+
+
+def _quarter(start: str, end: str, value: float, frame: str) -> dict[str, object]:
+    return {
+        "start": start,
+        "end": end,
+        "val": value,
+        "form": "10-Q",
+        "filed": end,
+        "frame": frame,
+    }
+
+
 def test_sec_8k_item_codes_are_classified_without_directional_stance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

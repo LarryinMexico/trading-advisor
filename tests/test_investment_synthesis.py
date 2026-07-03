@@ -237,9 +237,10 @@ def test_investment_prompt_stays_within_budget_for_full_watchlist() -> None:
 
     packet = json.loads(prompt.split("\n\n", 1)[1])
 
-    assert len(prompt) < 11_000
-    assert sum("f" in row for row in packet["tickers"]) <= 5
-    assert sum("trigger" in row for row in packet["tickers"]) <= 5
+    assert len(prompt) < 7_000
+    assert len(packet["sources"]) <= 8
+    assert sum("f" in row for row in packet["tickers"]) <= 3
+    assert sum("trigger" in row for row in packet["tickers"]) <= 3
 
 
 def test_investment_synthesis_rejects_overlong_narrative() -> None:

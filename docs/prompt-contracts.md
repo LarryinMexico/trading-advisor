@@ -88,6 +88,7 @@ must use `likely` or `unknown`. The parser retains the same rule as a second val
 The model cannot modify prices, financial values, deterministic quant scores, quant stances,
 confidence, or evidence attribution. The compact decision packet is bounded to approximately
 6,000 input tokens, and schema field/array limits control email length without cutting sentences.
-The Groq GPT-OSS request uses `reasoning_effort=low` and a 2,400-token completion ceiling so the
-single strict-schema request remains within the free 8,000 TPM guard. All 20 tickers keep a compact
-quant summary; only the five highest-priority rows include detailed fundamentals and trigger data.
+The Groq GPT-OSS request uses `reasoning_effort=low`, a 2,100-token completion ceiling, and at most
+8 compact sources so the single strict-schema request keeps margin below the free 8,000 TPM guard.
+All 20 tickers keep a compact quant summary; only the three highest-priority rows include detailed
+fundamentals and trigger data.

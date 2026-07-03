@@ -91,7 +91,7 @@ def _request_groq(
     base_url = (provider.definition.base_url or "https://api.groq.com/openai/v1").rstrip("/")
     body = {
         "model": model_name,
-        "max_completion_tokens": 2400,
+        "max_completion_tokens": 2100,
         "reasoning_effort": "low",
         "messages": [
             {

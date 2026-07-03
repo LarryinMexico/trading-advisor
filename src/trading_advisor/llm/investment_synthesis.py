@@ -177,7 +177,7 @@ def build_investment_schema(*, allow_confirmed: bool) -> dict[str, object]:
 
 def build_investment_prompt(payload: dict[str, object]) -> str:
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
-    detailed_symbols = {str(row.get("symbol")) for row in _ranked_tickers(tickers)[:5]}
+    detailed_symbols = {str(row.get("symbol")) for row in _ranked_tickers(tickers)[:3]}
     source_catalog = _select_prompt_sources(payload, tickers=tickers)
     allow_confirmed = any(source.get("causal") is True for source in source_catalog)
     visible_source_ids = {str(source["id"]) for source in source_catalog}
@@ -427,8 +427,6 @@ def _compact_fundamentals(value: object) -> dict[str, object]:
     aliases = {
         "rev_yoy": "revenue_yoy_pct",
         "eps_yoy": "eps_yoy_pct",
-        "gross_margin": "gross_margin_pct",
-        "op_margin": "operating_margin_pct",
         "net_cash": "net_cash",
         "pe": "price_to_earnings",
         "fcf_yield": "free_cash_flow_yield_pct",
@@ -455,9 +453,11 @@ def _compact_ticker(
         "quant": row.get("quant_stance", row.get("stance")),
         "score": row.get("score"),
         "confidence": row.get("confidence"),
-        "t": metrics
-        if detailed
-        else {key: metrics[key] for key in ("r1", "r20", "rs20", "date") if key in metrics},
+        "t": {
+            key: metrics[key]
+            for key in (("p", "r1", "r20", "rs20", "date") if detailed else ("r1", "r20", "date"))
+            if key in metrics
+        },
     }
     if detailed:
         fundamentals = _compact_fundamentals(row.get("fundamentals"))
@@ -465,8 +465,8 @@ def _compact_ticker(
             result["f"] = fundamentals
         result["sources"] = visible
     if detailed and visible:
-        result["trigger"] = _short_text(row.get("trigger_condition"), 100)
-        result["invalidation"] = _short_text(row.get("invalidation_condition"), 100)
+        result["trigger"] = _short_text(row.get("trigger_condition"), 60)
+        result["invalidation"] = _short_text(row.get("invalidation_condition"), 60)
     return result
 
 
@@ -481,9 +481,10 @@ def _compact_market_overview(value: object) -> dict[str, object]:
         "agreement": market.get("agreement"),
         "signals": market.get("signals", {}),
         "benchmarks": {
-            symbol: _compact_metrics(metrics)
+            symbol: {key: compact[key] for key in ("p", "r1", "r20", "date") if key in compact}
             for symbol, metrics in benchmarks.items()
-            if symbol in {"SPY", "QQQ", "IWM", "TLT", "HYG", "LQD"}
+            if symbol in {"SPY", "QQQ", "IWM", "TLT"}
+            for compact in (_compact_metrics(metrics),)
         },
         "sectors": {
             symbol: {
@@ -505,7 +506,7 @@ def _compact_market_overview(value: object) -> dict[str, object]:
                 if isinstance(values, dict) and long in values
             }
             for series, values in macro.items()
-            if series in {"DFF", "DGS2", "DGS10", "T10Y2Y", "BAMLH0A0HYM2", "VIXCLS"}
+            if series in {"DGS2", "DGS10", "T10Y2Y", "VIXCLS"}
         },
     }
 
@@ -514,7 +515,7 @@ def _select_prompt_sources(
     payload: dict[str, object],
     *,
     tickers: list[dict[str, object]],
-    limit: int = 14,
+    limit: int = 8,
 ) -> list[dict[str, object]]:
     catalog = [source for source in payload.get("source_catalog", []) if isinstance(source, dict)]
     by_id = {str(source["id"]): source for source in catalog if isinstance(source.get("id"), str)}
@@ -554,10 +555,10 @@ def _compact_source(source: dict[str, object]) -> dict[str, object]:
         "id": source.get("id"),
         "provider": source.get("provider"),
         "type": source.get("source_type"),
-        "title": _short_text(source.get("title"), 60),
-        "summary": _short_text(source.get("summary"), 80),
+        "title": _short_text(source.get("title"), 40),
+        "summary": _short_text(source.get("summary"), 40),
         "date": source.get("published_at"),
-        "symbols": source.get("symbols", [])[:4] if isinstance(source.get("symbols"), list) else [],
+        "symbols": source.get("symbols", [])[:3] if isinstance(source.get("symbols"), list) else [],
         "causal": source.get("causal_link_explicit") is True,
     }
 

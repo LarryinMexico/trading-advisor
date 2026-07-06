@@ -721,11 +721,23 @@ def _repair_invalid_analyst_views(
                         allowed={role},
                         symbols={symbol},
                     )
+                if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
+                    raise ValueError("unsupported metric language")
             except (AssertionError, KeyError, TypeError, ValueError):
-                view["status"] = "insufficient_evidence"
-                view["view"] = "證據不足，暫不形成此角色判斷。"
-                view["evidence_refs"] = []
-                view["source_ids"] = []
+                _mark_role_insufficient(view)
+        for field in ("bull_case", "bear_case"):
+            view = item.get(field)
+            if not isinstance(view, dict) or view.get("status") != "supported":
+                continue
+            if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
+                _mark_role_insufficient(view)
+
+
+def _mark_role_insufficient(view: dict[str, object]) -> None:
+    view["status"] = "insufficient_evidence"
+    view["view"] = "證據不足，暫不形成此角色判斷。"
+    view["evidence_refs"] = []
+    view["source_ids"] = []
 
 
 def _derive_source_ids(
@@ -1017,29 +1029,37 @@ def _validate_metric_language(
     focus_tickers: list[dict[str, object]],
     evidence_index: dict[str, dict[str, object]],
 ) -> None:
-    valuation_terms = ("便宜", "昂貴", "高估", "低估")
-    growth_terms = ("強勁", "高成長")
     for item in focus_tickers:
         values = [*item.get("analyst_views", []), item["bull_case"], item["bear_case"]]
         for value in values:
-            text = str(value.get("view", ""))
-            terms = (
-                valuation_terms if any(term in text for term in valuation_terms) else growth_terms
-            )
-            if not any(term in text for term in terms):
-                continue
-            refs = [
-                (str(ref), evidence_index.get(str(ref), {}))
-                for ref in value.get("evidence_refs", [])
-            ]
-            if not any(
-                ref_id.startswith("fundamental:")
-                and isinstance(ref.get("value"), int | float)
-                and ref.get("comparator")
-                for ref_id, ref in refs
-            ):
-                label = "valuation" if terms is valuation_terms else "growth"
-                raise ValueError(f"{label} language requires fundamental comparator")
+            reason = _unsupported_metric_language_reason(value, evidence_index=evidence_index)
+            if reason:
+                raise ValueError(reason)
+
+
+def _unsupported_metric_language_reason(
+    value: dict[str, object],
+    *,
+    evidence_index: dict[str, dict[str, object]],
+) -> str | None:
+    if value.get("status") == "insufficient_evidence":
+        return None
+    valuation_terms = ("便宜", "昂貴", "高估", "低估")
+    growth_terms = ("強勁", "高成長")
+    text = str(value.get("view", ""))
+    terms = valuation_terms if any(term in text for term in valuation_terms) else growth_terms
+    if not any(term in text for term in terms):
+        return None
+    refs = [(str(ref), evidence_index.get(str(ref), {})) for ref in value.get("evidence_refs", [])]
+    if any(
+        ref_id.startswith("fundamental:")
+        and isinstance(ref.get("value"), int | float)
+        and ref.get("comparator")
+        for ref_id, ref in refs
+    ):
+        return None
+    label = "valuation" if terms is valuation_terms else "growth"
+    return f"{label} language requires fundamental comparator"
 
 
 def _validate_claim_entry(

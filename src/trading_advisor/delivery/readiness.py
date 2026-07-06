@@ -4,7 +4,11 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
-from trading_advisor.llm.investment_synthesis import validate_investment_claims
+from trading_advisor.llm.investment_synthesis import (
+    build_evidence_index,
+    validate_investment_claims,
+    validate_investment_evidence,
+)
 
 
 class ReportReadinessError(ValueError):
@@ -216,7 +220,9 @@ def _validate_llm_source_ids(payload: dict[str, object]) -> None:
         if isinstance(value, dict):
             source_ids = value.get("source_ids")
             if source_ids is not None:
-                if not isinstance(source_ids, list) or not source_ids:
+                if not isinstance(source_ids, list):
+                    raise ReportReadinessError("LLM source IDs are missing")
+                if not source_ids and value.get("status") != "insufficient_evidence":
                     raise ReportReadinessError("LLM source IDs are missing")
                 if any(str(source_id) not in valid_ids for source_id in source_ids):
                     raise ReportReadinessError("LLM source ID is invalid")
@@ -247,6 +253,17 @@ def _validate_llm_claim_eligibility(payload: dict[str, object]) -> None:
         validate_investment_claims(
             synthesis,
             source_catalog=[source for source in catalog if isinstance(source, dict)],
+        )
+        validate_investment_evidence(
+            synthesis,
+            evidence_index=build_evidence_index(payload),
+            quant_stances={
+                str(row.get("symbol", "")).upper(): str(
+                    row.get("quant_stance", row.get("stance", "watch"))
+                )
+                for row in payload.get("tickers", [])
+                if isinstance(row, dict)
+            },
         )
     except (AssertionError, KeyError, TypeError, ValueError) as exc:
         raise ReportReadinessError("LLM claim source is not eligible") from exc

@@ -10,15 +10,27 @@ from trading_advisor.llm.providers import ProviderCallError, request_synthesis_t
 from trading_advisor.settings import ProviderConfig
 
 STANCE_ENUM = ["buy", "hold", "sell", "watch"]
+SOURCE_ID = {"type": "string", "maxLength": 160}
+SOURCE_ID_REF = {"$ref": "#/$defs/source_id"}
 SOURCE_IDS = {
     "type": "array",
-    "items": {"type": "string", "maxLength": 160},
+    "items": SOURCE_ID_REF,
     "minItems": 1,
-    "maxItems": 2,
+    "maxItems": 3,
 }
-NARRATIVE = {"type": "string", "maxLength": 240}
-SHORT_TEXT = {"type": "string", "maxLength": 120}
-FOCUS_CLAIM_TYPES = ["technical", "fundamental", "news_event", "mixed"]
+EVIDENCE_REFS = {
+    "type": "array",
+    "items": {"type": "string", "maxLength": 160},
+    "maxItems": 5,
+}
+SOURCE_IDS_REF = {"$ref": "#/$defs/source_ids"}
+EVIDENCE_REFS_REF = {"$ref": "#/$defs/evidence_refs"}
+ROLE_VIEW_REF = {"$ref": "#/$defs/role_view"}
+NARRATIVE_MAX_LENGTH = 120
+SHORT_TEXT_MAX_LENGTH = 80
+NARRATIVE = {"type": "string", "maxLength": NARRATIVE_MAX_LENGTH}
+SHORT_TEXT = {"type": "string", "maxLength": SHORT_TEXT_MAX_LENGTH}
+ANALYST_ROLES = ["technical", "fundamental", "news_event"]
 EVENT_CLAIM_TERMS = {
     "approval",
     "contract",
@@ -34,18 +46,46 @@ EVENT_CLAIM_TERMS = {
     "管理層異動",
 }
 
+ROLE_VIEW_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "role": {
+            "type": "string",
+            "enum": ["technical", "fundamental", "news_event", "bull", "bear"],
+        },
+        "status": {"type": "string", "enum": ["supported", "insufficient_evidence"]},
+        "view": SHORT_TEXT,
+        "evidence_refs": EVIDENCE_REFS_REF,
+    },
+    "required": ["role", "status", "view", "evidence_refs"],
+    "additionalProperties": False,
+}
+
 INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
     "type": "object",
+    "$defs": {
+        "source_id": SOURCE_ID,
+        "source_ids": SOURCE_IDS,
+        "evidence_refs": EVIDENCE_REFS,
+        "role_view": ROLE_VIEW_SCHEMA,
+    },
     "properties": {
         "market_view": {
             "type": "object",
             "properties": {
                 "regime": {"type": "string", "enum": ["risk-on", "neutral", "risk-off"]},
-                "claim_type": {"type": "string", "enum": ["market"]},
-                "summary": NARRATIVE,
-                "source_ids": SOURCE_IDS,
+                "macro_view": NARRATIVE,
+                "technical_view": NARRATIVE,
+                "risk_chair_view": NARRATIVE,
+                "evidence_refs": EVIDENCE_REFS_REF,
             },
-            "required": ["regime", "claim_type", "summary", "source_ids"],
+            "required": [
+                "regime",
+                "macro_view",
+                "technical_view",
+                "risk_chair_view",
+                "evidence_refs",
+            ],
             "additionalProperties": False,
         },
         "market_drivers": {
@@ -63,9 +103,14 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                         "type": "string",
                         "enum": ["confirmed", "likely", "unknown"],
                     },
-                    "source_ids": SOURCE_IDS,
+                    "evidence_refs": EVIDENCE_REFS_REF,
                 },
-                "required": ["claim", "claim_type", "causality", "source_ids"],
+                "required": [
+                    "claim",
+                    "claim_type",
+                    "causality",
+                    "evidence_refs",
+                ],
                 "additionalProperties": False,
             },
         },
@@ -75,7 +120,7 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                 "summary": NARRATIVE,
                 "claim_type": {"type": "string", "enum": ["risk"]},
                 "risk_level": {"type": "string", "enum": ["low", "medium", "high"]},
-                "source_ids": SOURCE_IDS,
+                "source_ids": SOURCE_IDS_REF,
             },
             "required": ["summary", "claim_type", "risk_level", "source_ids"],
             "additionalProperties": False,
@@ -87,43 +132,36 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string", "maxLength": 12},
-                    "claim_type": {"type": "string", "enum": FOCUS_CLAIM_TYPES},
                     "ai_stance": {"type": "string", "enum": STANCE_ENUM},
-                    "thesis": NARRATIVE,
-                    "risk": SHORT_TEXT,
-                    "source_ids": SOURCE_IDS,
+                    "analyst_views": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": ROLE_VIEW_REF,
+                    },
+                    "bull_case": ROLE_VIEW_REF,
+                    "bear_case": ROLE_VIEW_REF,
+                    "risk_chair": {
+                        "type": "object",
+                        "properties": {
+                            "conclusion": SHORT_TEXT,
+                            "unresolved_unknown": SHORT_TEXT,
+                            "evidence_refs": EVIDENCE_REFS_REF,
+                        },
+                        "required": [
+                            "conclusion",
+                            "unresolved_unknown",
+                            "evidence_refs",
+                        ],
+                        "additionalProperties": False,
+                    },
                 },
                 "required": [
                     "symbol",
-                    "claim_type",
                     "ai_stance",
-                    "thesis",
-                    "risk",
-                    "source_ids",
-                ],
-                "additionalProperties": False,
-            },
-        },
-        "quant_ai_disagreements": {
-            "type": "array",
-            "maxItems": 2,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "symbol": {"type": "string", "maxLength": 12},
-                    "claim_type": {"type": "string", "enum": FOCUS_CLAIM_TYPES},
-                    "quant_stance": {"type": "string", "enum": STANCE_ENUM},
-                    "ai_stance": {"type": "string", "enum": STANCE_ENUM},
-                    "reason": SHORT_TEXT,
-                    "source_ids": SOURCE_IDS,
-                },
-                "required": [
-                    "symbol",
-                    "claim_type",
-                    "quant_stance",
-                    "ai_stance",
-                    "reason",
-                    "source_ids",
+                    "analyst_views",
+                    "bull_case",
+                    "bear_case",
+                    "risk_chair",
                 ],
                 "additionalProperties": False,
             },
@@ -142,9 +180,15 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                         "items": {"type": "string", "maxLength": 12},
                         "maxItems": 10,
                     },
-                    "source_ids": SOURCE_IDS,
+                    "evidence_refs": EVIDENCE_REFS_REF,
                 },
-                "required": ["date", "claim_type", "title", "symbols", "source_ids"],
+                "required": [
+                    "date",
+                    "claim_type",
+                    "title",
+                    "symbols",
+                    "evidence_refs",
+                ],
                 "additionalProperties": False,
             },
         },
@@ -157,7 +201,7 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                     "risk": NARRATIVE,
                     "claim_type": {"type": "string", "enum": ["risk"]},
                     "severity": {"type": "string", "enum": ["low", "medium", "high"]},
-                    "source_ids": SOURCE_IDS,
+                    "source_ids": SOURCE_IDS_REF,
                 },
                 "required": ["risk", "claim_type", "severity", "source_ids"],
                 "additionalProperties": False,
@@ -169,7 +213,6 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
         "market_drivers",
         "watchlist_view",
         "focus_tickers",
-        "quant_ai_disagreements",
         "catalysts",
         "risk_summary",
     ],
@@ -181,7 +224,8 @@ def build_investment_schema(
     *,
     allow_confirmed: bool,
     focus_symbols: list[str] | None = None,
-    focus_claim_types: list[str] | None = None,
+    evidence_refs: list[str] | None = None,
+    source_ids: list[str] | None = None,
 ) -> dict[str, object]:
     schema = deepcopy(INVESTMENT_SYNTHESIS_SCHEMA)
     properties = schema.get("properties")
@@ -203,7 +247,24 @@ def build_investment_schema(
         ["confirmed", "likely", "unknown"] if allow_confirmed else ["likely", "unknown"]
     )
     if focus_symbols:
-        _restrict_focus_schema(properties, symbols=focus_symbols, claim_types=focus_claim_types)
+        _restrict_focus_schema(properties, symbols=focus_symbols)
+    if evidence_refs:
+        defs = schema.get("$defs")
+        if not isinstance(defs, dict):
+            raise RuntimeError("investment synthesis schema definitions are invalid")
+        definition = defs.get("evidence_refs")
+        items = definition.get("items") if isinstance(definition, dict) else None
+        if not isinstance(items, dict):
+            raise RuntimeError("investment synthesis evidence definition is invalid")
+        items["enum"] = evidence_refs
+    if source_ids:
+        defs = schema.get("$defs")
+        if not isinstance(defs, dict):
+            raise RuntimeError("investment synthesis schema definitions are invalid")
+        definition = defs.get("source_id")
+        if not isinstance(definition, dict):
+            raise RuntimeError("investment synthesis source definition is invalid")
+        definition["enum"] = source_ids
     return schema
 
 
@@ -211,76 +272,269 @@ def _restrict_focus_schema(
     properties: dict[str, object],
     *,
     symbols: list[str],
-    claim_types: list[str] | None,
 ) -> None:
-    for section in ("focus_tickers", "quant_ai_disagreements"):
-        array_schema = properties.get(section)
-        items = array_schema.get("items") if isinstance(array_schema, dict) else None
-        item_properties = items.get("properties") if isinstance(items, dict) else None
-        if not isinstance(item_properties, dict):
-            raise RuntimeError(f"investment synthesis {section} schema is invalid")
-        symbol_schema = item_properties.get("symbol")
-        claim_schema = item_properties.get("claim_type")
-        if not isinstance(symbol_schema, dict) or not isinstance(claim_schema, dict):
-            raise RuntimeError(f"investment synthesis {section} properties are invalid")
-        symbol_schema["enum"] = symbols
-        if claim_types:
-            claim_schema["enum"] = claim_types
+    array_schema = properties.get("focus_tickers")
+    items = array_schema.get("items") if isinstance(array_schema, dict) else None
+    item_properties = items.get("properties") if isinstance(items, dict) else None
+    symbol_schema = item_properties.get("symbol") if isinstance(item_properties, dict) else None
+    if not isinstance(symbol_schema, dict):
+        raise RuntimeError("investment synthesis focus_tickers properties are invalid")
+    symbol_schema["enum"] = symbols
 
 
-def build_investment_prompt(payload: dict[str, object]) -> str:
+def _investment_context(payload: dict[str, object]) -> dict[str, object]:
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
-    focus_symbols = _prompt_focus_symbols(payload)
-    detailed_symbols = set(focus_symbols)
-    source_catalog = _select_prompt_sources(payload, tickers=tickers)
-    focus_claim_types = _prompt_focus_claim_types(source_catalog, focus_symbols=focus_symbols)
+    sources = _select_prompt_sources(payload, tickers=tickers)
+    return {
+        "focus_symbols": _prompt_focus_symbols(payload),
+        "sources": sources,
+        "evidence_index": build_evidence_index(payload, sources=sources),
+    }
+
+
+def build_evidence_index(
+    payload: dict[str, object],
+    *,
+    sources: list[dict[str, object]] | None = None,
+) -> dict[str, dict[str, object]]:
+    catalog = [source for source in payload.get("source_catalog", []) if isinstance(source, dict)]
+    source_by_id = {
+        str(source["id"]): source for source in catalog if isinstance(source.get("id"), str)
+    }
+    selected = sources or [_compact_source(source) for source in catalog]
+    index: dict[str, dict[str, object]] = {}
+
+    def add(
+        ref: str,
+        *,
+        value: object,
+        comparator: str | None,
+        symbol: str | None,
+        source_ids: list[str],
+        roles: list[str],
+        observation_only: bool = False,
+    ) -> None:
+        if source_ids:
+            index[ref] = {
+                "id": ref,
+                "value": value,
+                "comparator": comparator,
+                "symbol": symbol,
+                "source_ids": source_ids[:2],
+                "roles": roles,
+                "observation_only": observation_only,
+            }
+
+    market = payload.get("market_overview")
+    macro = market.get("macro") if isinstance(market, dict) else None
+    has_growth = isinstance(macro, dict) and any(key in macro for key in ("PAYEMS", "UNRATE"))
+    has_inflation = isinstance(macro, dict) and any(
+        key in macro for key in ("CPIAUCSL", "PCEPILFE")
+    )
+    if isinstance(macro, dict):
+        for series in ("DGS2", "DGS10", "T10Y2Y", "VIXCLS"):
+            values = macro.get(series)
+            if not isinstance(values, dict) or not isinstance(values.get("source_id"), str):
+                continue
+            source_ids = [str(values["source_id"])]
+            if values.get("value") is not None:
+                add(
+                    f"macro:{series}:level",
+                    value=values["value"],
+                    comparator="VIX 20 threshold" if series == "VIXCLS" else None,
+                    symbol=None,
+                    source_ids=source_ids,
+                    roles=["macro", "risk_chair"],
+                )
+            if values.get("change") is not None:
+                add(
+                    f"macro:{series}:change",
+                    value=values["change"],
+                    comparator="previous observation",
+                    symbol=None,
+                    source_ids=source_ids,
+                    roles=["macro", "risk_chair"],
+                    observation_only=series != "VIXCLS" and not (has_growth and has_inflation),
+                )
+
+    focus = {"SPY", *_prompt_focus_symbols(payload)}
+    for row in payload.get("tickers", []):
+        if not isinstance(row, dict):
+            continue
+        symbol = str(row.get("symbol", "")).upper()
+        if symbol not in focus:
+            continue
+        market_source = next(
+            (
+                source_id
+                for source_id, source in source_by_id.items()
+                if source.get("source_type") == "market"
+                and symbol in {str(value).upper() for value in source.get("symbols", [])}
+            ),
+            None,
+        )
+        metrics = row.get("market_metrics")
+        if market_source and isinstance(metrics, dict):
+            for metric, comparator in (
+                ("return_20d", "zero return"),
+                ("relative_strength_20d", "SPY 20-day return"),
+            ):
+                if metric in metrics:
+                    add(
+                        f"technical:{symbol}:{metric}",
+                        value=metrics[metric],
+                        comparator=comparator,
+                        symbol=symbol,
+                        source_ids=[market_source],
+                        roles=["technical", "bull", "bear", "risk_chair"],
+                    )
+        fundamental_source = next(
+            (
+                source_id
+                for source_id, source in source_by_id.items()
+                if source.get("source_type") == "fundamentals"
+                and source.get("period_valid") is True
+                and symbol in {str(value).upper() for value in source.get("symbols", [])}
+            ),
+            None,
+        )
+        fundamentals = row.get("fundamentals")
+        if fundamental_source and isinstance(fundamentals, dict):
+            for metric in ("revenue_yoy_pct", "eps_yoy_pct"):
+                if metric in fundamentals:
+                    add(
+                        f"fundamental:{symbol}:{metric}",
+                        value=fundamentals[metric],
+                        comparator="prior-year period",
+                        symbol=symbol,
+                        source_ids=[fundamental_source],
+                        roles=["fundamental", "bull", "bear", "risk_chair"],
+                    )
+
+    structured_source_ids = {
+        source_id
+        for evidence in index.values()
+        for source_id in evidence.get("source_ids", [])
+        if isinstance(source_id, str)
+    }
+    for source in selected:
+        source_id = source.get("id")
+        if not isinstance(source_id, str):
+            continue
+        symbols = source.get("symbols")
+        symbol = (
+            str(symbols[0]).upper() if isinstance(symbols, list) and len(symbols) == 1 else None
+        )
+        source_type = str(source.get("type", ""))
+        if (
+            source_type in {"market", "macro", "fundamentals"}
+            and source_id in structured_source_ids
+        ):
+            continue
+        roles = {
+            "market": ["technical", "macro", "bull", "bear", "risk_chair"],
+            "macro": ["macro", "risk_chair"],
+            "fundamentals": ["fundamental", "bull", "bear", "risk_chair"],
+            "news": ["news_event", "bull", "bear", "risk_chair"],
+            "event": ["news_event", "bull", "bear", "risk_chair"],
+            "filing": ["news_event", "bull", "bear", "risk_chair"],
+        }.get(source_type, [])
+        if roles:
+            add(
+                f"source:{source_id}",
+                value=source.get("text", ""),
+                comparator=None,
+                symbol=symbol,
+                source_ids=[source_id],
+                roles=roles,
+                observation_only=source.get("observation_only") is True,
+            )
+            if source.get("future_event") is True:
+                index[f"source:{source_id}"]["future_event"] = True
+    return index
+
+
+def build_investment_prompt(
+    payload: dict[str, object],
+    *,
+    context: dict[str, object] | None = None,
+) -> str:
+    context = context or _investment_context(payload)
+    tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
+    focus_symbols = context["focus_symbols"]
+    assert isinstance(focus_symbols, list)
+    source_catalog = context["sources"]
+    evidence_index = context["evidence_index"]
+    assert isinstance(source_catalog, list) and isinstance(evidence_index, dict)
     allow_confirmed = any(source.get("causal") is True for source in source_catalog)
-    visible_source_ids = {str(source["id"]) for source in source_catalog}
     packet = {
         "report_type": payload.get("report_type"),
         "report_date": payload.get("report_date"),
         "market": _compact_market_overview(payload.get("market_overview")),
-        "tickers": [
-            _compact_ticker(
-                row,
-                visible_source_ids,
-                detailed=str(row.get("symbol")) in detailed_symbols,
-            )
-            for row in tickers
-        ],
+        "tickers": [_compact_ticker(row) for row in tickers],
         "sources": source_catalog,
+        "evidence": _prompt_evidence(evidence_index),
     }
     causality_rule = (
-        "confirmed 只能引用至少一筆 causal=true 的來源；否則使用 likely 或 unknown。"
+        "Use confirmed causality only with a causal=true source; otherwise use likely or unknown."
         if allow_confirmed
-        else "目前 packet 沒有 causal=true 來源，market_drivers 不得使用 confirmed，"
-        "只能使用 likely 或 unknown。"
+        else (
+            "No causal=true source is present; market drivers 不得使用 confirmed, "
+            "only likely or unknown."
+        )
     )
     return (
-        "你是美國股票與跨資產策略師、基本面研究員及投資組合風險官。"
-        "使用成長平衡型風險偏好，以繁體中文輸出。"
-        "只能使用提供的數據與 source_ids，不得創造數字、新聞或因果。"
-        "市場原因必須標示因果可信度；同日事件不等於因果。"
+        "Act as one concise US investment committee in this order: Macro Strategist, "
+        "Quant/Technical Analyst, Fundamental Analyst, News/Event Analyst, Bull Researcher, "
+        "Bear Researcher, Risk Chair. Return conclusions only, never chain-of-thought. "
+        "Use a growth-balanced risk preference and 以繁體中文輸出. "
+        "Use only supplied evidence refs and source_ids; invent no facts, numbers, events, "
+        "or causality. "
+        "Label market causality; temporal proximity alone is not causality. "
         f"{causality_rule}"
-        "每項敘述必須設定 claim_type；先分別檢查 technical、fundamental、news、"
-        "bull case、bear case 與 risk，再輸出精簡結論。"
-        "量化 stance 是不可改寫的基準，你的 ai_stance 是獨立第二觀點。"
-        "不得提供下單、部位大小、資產配置、券商或自動交易指令。"
-        "ticker 欄位 s/q/v/c/m/f/src 分別是 symbol、quant stance、score、"
-        "signal quality、market metrics、fundamentals、source IDs。"
-        "packet 內 r1/r5/r20/rs20/rv20 與所有 margin/yield 數值單位為百分比。"
+        "Keep VIX level and direction separate. Rising yields never imply risk-on by themselves. "
+        "A curve change without growth and inflation evidence is observation only. "
+        "News/Event requires subject_status=confirmed and observation_only=false. "
+        "Valuation, dividend, and growth adjectives require numeric evidence with a comparator. "
+        "Quant stance is immutable; ai_stance is an independent second opinion. "
+        "Every ticker analyst, bull, bear, and chair view must cite evidence for the same symbol; "
+        "SPY or macro context alone never supports a ticker view. Python derives source_ids from "
+        "evidence_refs, so do not output source_ids where evidence_refs exists. "
+        "analyst_views roles are technical/fundamental/news_event; bull_case.role=bull and "
+        "bear_case.role=bear. "
+        "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
+        "Ticker keys s/q/v/c mean symbol, quant stance, score, and signal quality. "
+        "Evidence metric returns, relative strength, margins, and yields are percentages. "
         "market_view、market_drivers、watchlist_view、focus_tickers、"
-        "quant_ai_disagreements、catalysts、risk_summary 七個頂層欄位都不得省略；"
-        "陣列欄位沒有內容也必須輸出 []。"
-        "market summary 與 watchlist summary 各限 120 個中文字；"
-        "完整輸出七個頂層欄位優先；證據不足或篇幅不足時，陣列輸出 []，不得省略欄位。"
-        "market_drivers、disagreement、event、risk 各最多 2 項，focus 最多 3 項；"
-        f"focus_tickers 與 quant_ai_disagreements 只能使用 {focus_symbols}，"
-        f"claim_type 只能使用 {focus_claim_types}，並引用該 symbol 的 src。"
-        "每個 driver、thesis、event、risk 與 disagreement 各限 40 個中文字。"
-        "所有判斷都必須附有效 source_ids。\n\n"
+        "catalysts、risk_summary 六個頂層欄位都不得省略; empty arrays 沒有內容也必須輸出 []. "
+        "Complete all six fields before adding detail. Summaries max 120 Chinese characters; "
+        "drivers, catalysts, and risks max 2 each; focus 只選 1 檔 with the strongest evidence. "
+        f"focus_tickers 只能使用 {focus_symbols}，"
+        "market_view requires at least one evidence ref. Analyst views max 45 "
+        "chars, bull/bear 60, risk chair 80. For insufficient evidence use "
+        "insufficient_evidence with empty refs; every supported view requires valid refs.\n\n"
         + json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     )
+
+
+def _prompt_evidence(
+    evidence_index: dict[str, dict[str, object]],
+) -> list[dict[str, object]]:
+    compact: list[dict[str, object]] = []
+    for ref, evidence in evidence_index.items():
+        item: dict[str, object] = {"id": ref, "src": evidence.get("source_ids", [])}
+        if not ref.startswith("source:"):
+            item["v"] = evidence.get("value")
+            if evidence.get("comparator"):
+                item["cmp"] = evidence["comparator"]
+        if evidence.get("symbol"):
+            item["s"] = evidence["symbol"]
+        if evidence.get("observation_only") is True:
+            item["obs"] = True
+        if evidence.get("future_event") is True:
+            item["future"] = True
+        compact.append(item)
+    return compact
 
 
 def add_investment_synthesis_to_payload(
@@ -301,6 +555,7 @@ def add_investment_synthesis_to_payload(
     source_catalog = [
         source for source in payload.get("source_catalog", []) if isinstance(source, dict)
     ]
+    context = _investment_context(payload)
     valid_source_ids = {
         str(source["id"]) for source in source_catalog if isinstance(source.get("id"), str)
     }
@@ -309,26 +564,34 @@ def add_investment_synthesis_to_payload(
         for row in payload.get("tickers", [])
         if isinstance(row, dict) and isinstance(row.get("symbol"), str)
     }
-    prompt_sources = _select_prompt_sources(
-        payload,
-        tickers=[row for row in payload.get("tickers", []) if isinstance(row, dict)],
+    prompt_sources = context["sources"]
+    evidence_index = context["evidence_index"]
+    assert isinstance(prompt_sources, list) and isinstance(evidence_index, dict)
+    focus_symbols = context["focus_symbols"]
+    assert isinstance(focus_symbols, list)
+    evidence_source_ids = sorted(
+        {
+            source_id
+            for evidence in evidence_index.values()
+            for source_id in evidence.get("source_ids", [])
+            if isinstance(source_id, str)
+        }
     )
     confirmed_source_ids = {
         str(source["id"])
         for source in prompt_sources
         if source.get("causal") is True and isinstance(source.get("id"), str)
     }
-    focus_symbols = _prompt_focus_symbols(payload)
-    focus_claim_types = _prompt_focus_claim_types(prompt_sources, focus_symbols=focus_symbols)
     try:
         response = request_synthesis_text(
             selected,
-            prompt=build_investment_prompt(payload),
+            prompt=build_investment_prompt(payload, context=context),
             model=model,
             json_schema=build_investment_schema(
                 allow_confirmed=bool(confirmed_source_ids),
                 focus_symbols=focus_symbols,
-                focus_claim_types=focus_claim_types,
+                evidence_refs=list(evidence_index),
+                source_ids=evidence_source_ids,
             ),
         )
         synthesis = parse_investment_synthesis(
@@ -337,6 +600,14 @@ def add_investment_synthesis_to_payload(
             valid_symbols=valid_symbols,
             confirmed_source_ids=confirmed_source_ids,
             source_catalog=source_catalog,
+            evidence_index=evidence_index,
+            quant_stances={
+                str(row.get("symbol", "")).upper(): str(
+                    row.get("quant_stance", row.get("stance", "watch"))
+                )
+                for row in payload.get("tickers", [])
+                if isinstance(row, dict)
+            },
         )
     except (ProviderCallError, ValueError) as exc:
         fallback = _provider_only_synthesis(str(exc))
@@ -360,6 +631,8 @@ def parse_investment_synthesis(
     valid_symbols: set[str],
     confirmed_source_ids: set[str] | None = None,
     source_catalog: list[dict[str, object]] | None = None,
+    evidence_index: dict[str, dict[str, object]] | None = None,
+    quant_stances: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = json.loads(_strip_fence(text))
     if not isinstance(payload, dict):
@@ -367,31 +640,94 @@ def parse_investment_synthesis(
     required = set(INVESTMENT_SYNTHESIS_SCHEMA["required"])
     if set(payload) != required:
         raise ValueError("investment synthesis fields do not match the required schema")
+    _derive_source_ids(payload, evidence_index=evidence_index or {})
+    _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
     assert_no_prohibited_content(json.dumps(payload, ensure_ascii=False))
-    _validate_narrative(payload["market_view"], fields=("summary",))
+    _validate_narrative(
+        payload["market_view"],
+        fields=("macro_view", "technical_view", "risk_chair_view"),
+    )
     _validate_items(payload["market_drivers"], narrative_fields=("claim",), max_items=2)
     _validate_narrative(payload["watchlist_view"], fields=("summary",))
     _validate_items(
         payload["focus_tickers"],
-        narrative_fields=("thesis", "risk"),
+        narrative_fields=(),
         valid_symbols=valid_symbols,
         max_items=3,
-    )
-    _validate_items(
-        payload["quant_ai_disagreements"],
-        narrative_fields=("reason",),
-        valid_symbols=valid_symbols,
-        max_items=2,
     )
     _validate_items(payload["catalysts"], narrative_fields=("title",), max_items=2)
     _validate_items(payload["risk_summary"], narrative_fields=("risk",), max_items=2)
     _validate_source_ids(payload, valid_source_ids=valid_source_ids)
+    _validate_evidence_refs(payload, evidence_index=evidence_index or {})
     _validate_confirmed_causality(
         payload["market_drivers"],
         confirmed_source_ids=confirmed_source_ids or set(),
     )
     validate_investment_claims(payload, source_catalog=source_catalog)
+    validate_investment_evidence(
+        payload,
+        evidence_index=evidence_index or {},
+        quant_stances=quant_stances,
+    )
     return deepcopy(payload)
+
+
+def _derive_source_ids(
+    value: object,
+    *,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    if isinstance(value, dict):
+        refs = value.get("evidence_refs")
+        if isinstance(refs, list):
+            derived = list(
+                dict.fromkeys(
+                    source_id
+                    for ref in refs
+                    for source_id in evidence_index.get(str(ref), {}).get("source_ids", [])
+                    if isinstance(source_id, str)
+                )
+            )
+            supplied = value.get("source_ids")
+            if supplied is not None and (
+                not isinstance(supplied, list) or set(supplied) != set(derived)
+            ):
+                raise ValueError("source_ids do not match evidence_refs")
+            value["source_ids"] = derived
+        for child in value.values():
+            _derive_source_ids(child, evidence_index=evidence_index)
+    elif isinstance(value, list):
+        for child in value:
+            _derive_source_ids(child, evidence_index=evidence_index)
+
+
+def _derive_risk_chair_fields(
+    payload: dict[str, object],
+    *,
+    quant_stances: dict[str, str],
+) -> None:
+    focus_tickers = payload.get("focus_tickers")
+    if not isinstance(focus_tickers, list):
+        return
+    for item in focus_tickers:
+        if not isinstance(item, dict) or not isinstance(item.get("risk_chair"), dict):
+            continue
+        chair = item["risk_chair"]
+        ai_stance = item.get("ai_stance")
+        supplied_stance = chair.get("ai_stance")
+        if supplied_stance is not None and supplied_stance != ai_stance:
+            raise ValueError("risk chair stance must match focus ticker ai_stance")
+        chair["ai_stance"] = ai_stance
+        quant_stance = quant_stances.get(str(item.get("symbol", "")).upper())
+        supplied_alignment = chair.get("quant_alignment")
+        if quant_stance is None:
+            if supplied_alignment not in {"aligned", "disagreed"}:
+                raise ValueError("risk chair quant alignment is missing")
+            continue
+        expected = "aligned" if quant_stance == ai_stance else "disagreed"
+        if supplied_alignment is not None and supplied_alignment != expected:
+            raise ValueError("risk chair quant alignment is invalid")
+        chair["quant_alignment"] = expected
 
 
 def validate_investment_claims(
@@ -406,7 +742,11 @@ def validate_investment_claims(
         for source in source_catalog
         if isinstance(source.get("id"), str)
     }
-    _validate_claim_entry(payload["market_view"], sources=sources, allowed={"market"})
+    _validate_claim_entry(
+        {"claim_type": "market", "source_ids": payload["market_view"]["source_ids"]},
+        sources=sources,
+        allowed={"market"},
+    )
     for item in payload["market_drivers"]:
         _validate_claim_entry(
             item,
@@ -415,18 +755,26 @@ def validate_investment_claims(
         )
     _validate_claim_entry(payload["watchlist_view"], sources=sources, allowed={"risk"})
     for item in payload["focus_tickers"]:
+        symbols = {str(item.get("symbol", "")).upper()}
+        for view in [*item.get("analyst_views", []), item["bull_case"], item["bear_case"]]:
+            if view.get("status") == "insufficient_evidence":
+                continue
+            role = str(view.get("role"))
+            claim_type = role if role in ANALYST_ROLES else "mixed"
+            _validate_claim_entry(
+                {**view, "claim_type": claim_type},
+                sources=sources,
+                allowed={claim_type},
+                symbols=symbols,
+            )
         _validate_claim_entry(
-            item,
+            {
+                "claim_type": "risk_chair",
+                "source_ids": item["risk_chair"]["source_ids"],
+            },
             sources=sources,
-            allowed=set(FOCUS_CLAIM_TYPES),
-            symbols={str(item.get("symbol", "")).upper()},
-        )
-    for item in payload["quant_ai_disagreements"]:
-        _validate_claim_entry(
-            item,
-            sources=sources,
-            allowed=set(FOCUS_CLAIM_TYPES),
-            symbols={str(item.get("symbol", "")).upper()},
+            allowed={"risk_chair"},
+            symbols=symbols,
         )
     for item in payload["catalysts"]:
         raw_symbols = item.get("symbols")
@@ -438,6 +786,204 @@ def validate_investment_claims(
         _validate_claim_entry(item, sources=sources, allowed={"event"}, symbols=symbols)
     for item in payload["risk_summary"]:
         _validate_claim_entry(item, sources=sources, allowed={"risk"})
+
+
+def validate_investment_evidence(
+    payload: dict[str, Any],
+    *,
+    evidence_index: dict[str, dict[str, object]],
+    quant_stances: dict[str, str] | None = None,
+) -> None:
+    _validate_evidence_refs(payload, evidence_index=evidence_index)
+    market_view = payload.get("market_view")
+    focus = payload.get("focus_tickers")
+    if not isinstance(market_view, dict) or not isinstance(focus, list):
+        raise ValueError("investment committee contract is invalid")
+    for field in ("macro_view", "technical_view", "risk_chair_view", "evidence_refs"):
+        if field not in market_view:
+            raise ValueError("investment committee market view is incomplete")
+    for item in focus:
+        if not isinstance(item, dict):
+            raise ValueError("investment synthesis focus ticker is invalid")
+        _validate_focus_ticker(
+            item,
+            evidence_index=evidence_index,
+            quant_stances=quant_stances or {},
+        )
+    _validate_macro_semantics(market_view, evidence_index)
+    _validate_metric_language(focus, evidence_index)
+    for catalyst in payload.get("catalysts", []):
+        if not isinstance(catalyst, dict):
+            continue
+        refs = [evidence_index.get(str(ref), {}) for ref in catalyst.get("evidence_refs", [])]
+        if not any(ref.get("future_event") is True for ref in refs):
+            raise ValueError("catalyst requires a future event source")
+
+
+def _validate_focus_ticker(
+    item: dict[str, object],
+    *,
+    evidence_index: dict[str, dict[str, object]],
+    quant_stances: dict[str, str],
+) -> None:
+    symbol = str(item.get("symbol", "")).upper()
+    views = item.get("analyst_views")
+    if not isinstance(views, list) or len(views) > 3:
+        raise ValueError("investment synthesis analyst_views is invalid")
+    roles: set[str] = set()
+    for view in views:
+        if not isinstance(view, dict):
+            raise ValueError("investment synthesis analyst view must be an object")
+        role = str(view.get("role", ""))
+        if role not in ANALYST_ROLES or role in roles:
+            raise ValueError(f"investment synthesis analyst role is invalid: {role}")
+        roles.add(role)
+        _validate_role_view(view, expected_role=role, symbol=symbol, evidence_index=evidence_index)
+    for field, role in (("bull_case", "bull"), ("bear_case", "bear")):
+        view = item.get(field)
+        if not isinstance(view, dict):
+            raise ValueError(f"investment synthesis {field} is invalid")
+        _validate_role_view(view, expected_role=role, symbol=symbol, evidence_index=evidence_index)
+    chair = item.get("risk_chair")
+    if not isinstance(chair, dict):
+        raise ValueError("investment synthesis risk_chair is invalid")
+    _validate_narrative(chair, fields=("conclusion",))
+    unresolved = chair.get("unresolved_unknown")
+    if not isinstance(unresolved, str):
+        raise ValueError("investment synthesis field unresolved_unknown must be text")
+    if unresolved.strip():
+        _validate_narrative(chair, fields=("unresolved_unknown",))
+    if chair.get("ai_stance") != item.get("ai_stance"):
+        raise ValueError("risk chair stance must match focus ticker ai_stance")
+    quant = quant_stances.get(symbol)
+    if quant:
+        expected = "aligned" if quant == item.get("ai_stance") else "disagreed"
+        if chair.get("quant_alignment") != expected:
+            raise ValueError("risk chair quant alignment is invalid")
+    _validate_role_evidence(chair, role="risk_chair", symbol=symbol, evidence_index=evidence_index)
+    cited_refs = [
+        ref
+        for value in [*views, item["bull_case"], item["bear_case"], chair]
+        for ref in value.get("evidence_refs", [])
+        if isinstance(ref, str) and ref in evidence_index
+    ]
+    if cited_refs and all(
+        evidence_index[ref].get("observation_only") is True for ref in cited_refs
+    ):
+        if item.get("ai_stance") != "watch":
+            raise ValueError("observation-only evidence requires watch stance")
+
+
+def _validate_role_view(
+    view: dict[str, object],
+    *,
+    expected_role: str,
+    symbol: str,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    if view.get("role") != expected_role:
+        raise ValueError(
+            "investment synthesis role is invalid: "
+            f"expected {expected_role}, got {view.get('role')}"
+        )
+    refs = view.get("evidence_refs")
+    sources = view.get("source_ids")
+    if view.get("status") == "insufficient_evidence":
+        if not isinstance(view.get("view"), str):
+            raise ValueError("insufficient evidence view must be text")
+        if refs or sources:
+            raise ValueError("insufficient evidence role must not cite evidence")
+        return
+    _validate_narrative(view, fields=("view",))
+    if view.get("status") != "supported" or not refs or not sources:
+        raise ValueError("supported role requires evidence")
+    _validate_role_evidence(view, role=expected_role, symbol=symbol, evidence_index=evidence_index)
+    if expected_role in {"news_event", "bull", "bear"} and all(
+        evidence_index[str(ref)].get("observation_only") is True for ref in refs
+    ):
+        raise ValueError("observation-only evidence cannot support directional role")
+
+
+def _validate_role_evidence(
+    value: dict[str, object],
+    *,
+    role: str,
+    symbol: str,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    refs = value.get("evidence_refs")
+    source_ids = value.get("source_ids")
+    if not isinstance(refs, list) or not refs or not isinstance(source_ids, list) or not source_ids:
+        raise ValueError("investment synthesis role evidence is missing")
+    supported_sources: set[str] = set()
+    for ref in refs:
+        evidence = evidence_index.get(str(ref))
+        if evidence is None:
+            raise ValueError(f"unknown evidence ref: {ref}")
+        roles = evidence.get("roles")
+        if not isinstance(roles, list) or role not in roles:
+            raise ValueError("claim source is not eligible for role")
+        evidence_symbol = evidence.get("symbol")
+        if evidence_symbol and str(evidence_symbol).upper() != symbol:
+            raise ValueError(
+                "claim evidence crosses ticker boundary: "
+                f"role={role}, symbol={symbol}, ref={ref}, evidence_symbol={evidence_symbol}"
+            )
+        supported_sources.update(str(item) for item in evidence.get("source_ids", []))
+    if not set(str(item) for item in source_ids).issubset(supported_sources):
+        raise ValueError("claim source is not eligible for evidence")
+
+
+def _validate_macro_semantics(
+    market_view: dict[str, object],
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    text = str(market_view.get("macro_view", ""))
+    refs = [str(ref) for ref in market_view.get("evidence_refs", [])]
+    cited = [evidence_index[ref] for ref in refs if ref in evidence_index]
+    risk_on_terms = ("risk-on", "風險偏好上升", "風險偏好改善", "支撐風險資產")
+    if "VIX" in text.upper() and any(term in text for term in ("上升", "下降", "增加", "減少")):
+        if "macro:VIXCLS:change" not in refs:
+            raise ValueError("VIX direction requires change evidence")
+    yield_refs = ("macro:DGS2:change", "macro:DGS10:change", "macro:T10Y2Y:change")
+    if any(ref.startswith(yield_refs) for ref in refs):
+        if cited and all(item.get("observation_only") is True for item in cited):
+            if any(term in text for term in risk_on_terms):
+                raise ValueError(
+                    "yield change cannot imply risk-on without growth/inflation evidence"
+                )
+    if "macro:VIXCLS:change" in refs and any(term in text for term in risk_on_terms):
+        if _number(evidence_index["macro:VIXCLS:change"].get("value")) > 0:
+            raise ValueError("rising VIX cannot imply improving risk appetite")
+
+
+def _validate_metric_language(
+    focus_tickers: list[dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    valuation_terms = ("便宜", "昂貴", "高估", "低估")
+    growth_terms = ("強勁", "高成長")
+    for item in focus_tickers:
+        values = [*item.get("analyst_views", []), item["bull_case"], item["bear_case"]]
+        for value in values:
+            text = str(value.get("view", ""))
+            terms = (
+                valuation_terms if any(term in text for term in valuation_terms) else growth_terms
+            )
+            if not any(term in text for term in terms):
+                continue
+            refs = [
+                (str(ref), evidence_index.get(str(ref), {}))
+                for ref in value.get("evidence_refs", [])
+            ]
+            if not any(
+                ref_id.startswith("fundamental:")
+                and isinstance(ref.get("value"), int | float)
+                and ref.get("comparator")
+                for ref_id, ref in refs
+            ):
+                label = "valuation" if terms is valuation_terms else "growth"
+                raise ValueError(f"{label} language requires fundamental comparator")
 
 
 def _validate_claim_entry(
@@ -462,10 +1008,25 @@ def _validate_claim_entry(
         "news_event": {"news", "event", "filing"},
         "event": {"news", "event", "filing"},
         "mixed": {"market", "fundamentals", "news", "event", "filing", "research"},
+        "risk_chair": {
+            "market",
+            "macro",
+            "fundamentals",
+            "news",
+            "event",
+            "filing",
+            "research",
+        },
         "risk": {"market", "macro", "news", "event", "research"},
     }[claim_type]
-    if not cited or any(str(source.get("source_type")) not in eligible_types for source in cited):
-        raise ValueError("claim source is not eligible for claim_type")
+    invalid = [
+        f"{source.get('id')}:{source.get('source_type')}"
+        for source in cited
+        if str(source.get("source_type")) not in eligible_types
+    ]
+    if not cited or invalid:
+        details = ",".join(invalid) if invalid else "no valid source"
+        raise ValueError(f"claim source is not eligible for claim_type {claim_type}: {details}")
     if any(
         source.get("source_type") == "fundamentals" and source.get("period_valid") is not True
         for source in cited
@@ -479,7 +1040,11 @@ def _validate_claim_entry(
         ]
         matching_symbol = any(symbols.intersection(values) for values in source_symbols)
         if not matching_symbol:
-            raise ValueError("claim source does not match ticker symbol")
+            cited_symbols = sorted({symbol for values in source_symbols for symbol in values})
+            raise ValueError(
+                "claim source does not match ticker symbol "
+                f"{sorted(symbols)}; cited symbols={cited_symbols}"
+            )
         company_specific = {"fundamentals", "filing", "news", "event"}
         if any(
             str(source.get("source_type")) in company_specific
@@ -493,7 +1058,15 @@ def _validate_claim_entry(
 def _contains_event_claim(item: dict[str, object]) -> bool:
     narrative = " ".join(
         str(item.get(field, ""))
-        for field in ("claim", "summary", "thesis", "catalyst", "reason", "title")
+        for field in (
+            "claim",
+            "summary",
+            "view",
+            "conclusion",
+            "catalyst",
+            "reason",
+            "title",
+        )
     ).lower()
     return any(term in narrative for term in EVENT_CLAIM_TERMS)
 
@@ -526,7 +1099,12 @@ def _validate_narrative(value: object, *, fields: tuple[str, ...]) -> None:
         text = value.get(field)
         if not isinstance(text, str) or not text.strip():
             raise ValueError(f"investment synthesis field {field} must be text")
-        if len(text) > 600:
+        limit = (
+            SHORT_TEXT_MAX_LENGTH
+            if field in {"view", "conclusion", "unresolved_unknown"}
+            else NARRATIVE_MAX_LENGTH
+        )
+        if len(text) > limit:
             raise ValueError(f"investment synthesis field {field} exceeds length limit")
         if not re.search(r"[\u3400-\u9fff]", text):
             raise ValueError(f"investment synthesis field {field} must use Traditional Chinese")
@@ -536,7 +1114,9 @@ def _validate_source_ids(value: object, *, valid_source_ids: set[str]) -> None:
     if isinstance(value, dict):
         if "source_ids" in value:
             source_ids = value["source_ids"]
-            if not isinstance(source_ids, list) or not source_ids:
+            if not isinstance(source_ids, list):
+                raise ValueError("every investment judgment requires source_ids")
+            if not source_ids and value.get("status") != "insufficient_evidence":
                 raise ValueError("every investment judgment requires source_ids")
             for source_id in source_ids:
                 if source_id not in valid_source_ids:
@@ -546,6 +1126,28 @@ def _validate_source_ids(value: object, *, valid_source_ids: set[str]) -> None:
     elif isinstance(value, list):
         for child in value:
             _validate_source_ids(child, valid_source_ids=valid_source_ids)
+
+
+def _validate_evidence_refs(
+    value: object,
+    *,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    if isinstance(value, dict):
+        if "evidence_refs" in value:
+            refs = value["evidence_refs"]
+            if not isinstance(refs, list):
+                raise ValueError("investment synthesis evidence_refs is invalid")
+            if not refs and value.get("status") != "insufficient_evidence":
+                raise ValueError("every investment judgment requires evidence_refs")
+            for ref in refs:
+                if str(ref) not in evidence_index:
+                    raise ValueError(f"unknown evidence ref: {ref}")
+        for child in value.values():
+            _validate_evidence_refs(child, evidence_index=evidence_index)
+    elif isinstance(value, list):
+        for child in value:
+            _validate_evidence_refs(child, evidence_index=evidence_index)
 
 
 def _validate_confirmed_causality(
@@ -590,49 +1192,13 @@ def _compact_metrics(value: object) -> dict[str, object]:
     return {short: metrics[long] for short, long in aliases.items() if long in metrics}
 
 
-def _compact_fundamentals(value: object) -> dict[str, object]:
-    metrics = value if isinstance(value, dict) else {}
-    aliases = {
-        "rev_yoy": "revenue_yoy_pct",
-        "eps_yoy": "eps_yoy_pct",
-        "net_cash": "net_cash",
-        "pe": "price_to_earnings",
-        "fcf_yield": "free_cash_flow_yield_pct",
-    }
-    return {short: metrics[long] for short, long in aliases.items() if long in metrics}
-
-
-def _compact_ticker(
-    row: dict[str, object],
-    visible_source_ids: set[str],
-    *,
-    detailed: bool,
-) -> dict[str, object]:
-    raw_source_ids = row.get("source_ids")
-    source_ids = raw_source_ids if isinstance(raw_source_ids, list) else []
-    visible = [
-        source_id
-        for source_id in source_ids
-        if isinstance(source_id, str) and source_id in visible_source_ids
-    ][:1]
-    metrics = _compact_metrics(row.get("market_metrics"))
-    result: dict[str, object] = {
+def _compact_ticker(row: dict[str, object]) -> dict[str, object]:
+    return {
         "s": row.get("symbol"),
         "q": row.get("quant_stance", row.get("stance")),
         "v": row.get("score"),
         "c": row.get("confidence"),
-        "m": {
-            key: metrics[key]
-            for key in (("p", "r1", "r20", "rs20") if detailed else ("r1", "r20"))
-            if key in metrics
-        },
     }
-    if detailed:
-        fundamentals = _compact_fundamentals(row.get("fundamentals"))
-        if fundamentals:
-            result["f"] = fundamentals
-        result["src"] = visible
-    return result
 
 
 def _compact_market_overview(value: object) -> dict[str, object]:
@@ -679,7 +1245,7 @@ def _select_prompt_sources(
     payload: dict[str, object],
     *,
     tickers: list[dict[str, object]],
-    limit: int = 8,
+    limit: int = 6,
 ) -> list[dict[str, object]]:
     catalog = [source for source in payload.get("source_catalog", []) if isinstance(source, dict)]
     by_id = {str(source["id"]): source for source in catalog if isinstance(source.get("id"), str)}
@@ -747,20 +1313,28 @@ def _prompt_source_priority(source: dict[str, object] | None) -> int:
 
 
 def _compact_source(source: dict[str, object]) -> dict[str, object]:
-    compact = {
+    source_type = source.get("source_type")
+    compact: dict[str, object] = {
         "id": source.get("id"),
-        "type": source.get("source_type"),
-        "text": _short_text(
-            f"{source.get('title', '')}: {source.get('summary', '')}",
-            70,
-        ),
+        "type": source_type,
     }
+    if source_type not in {"market", "macro", "fundamentals"}:
+        compact["text"] = _short_text(f"{source.get('title', '')}: {source.get('summary', '')}", 50)
     if source.get("published_at"):
         compact["date"] = source["published_at"]
     if isinstance(source.get("symbols"), list) and source["symbols"]:
         compact["symbols"] = source["symbols"][:3]
     if source.get("causal_link_explicit") is True:
         compact["causal"] = True
+    for field in (
+        "subject_symbol",
+        "subject_status",
+        "event_date",
+        "future_event",
+        "observation_only",
+    ):
+        if source.get(field) not in {None, "", False}:
+            compact[field] = source[field]
     if source.get("source_type") == "fundamentals":
         compact["period_valid"] = source.get("period_valid") is True
     return compact
@@ -781,27 +1355,6 @@ def _ranked_tickers(tickers: list[dict[str, object]]) -> list[dict[str, object]]
 def _prompt_focus_symbols(payload: dict[str, object]) -> list[str]:
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
     return [str(row.get("symbol", "")).upper() for row in _ranked_tickers(tickers)[:3]]
-
-
-def _prompt_focus_claim_types(
-    sources: list[dict[str, object]],
-    *,
-    focus_symbols: list[str],
-) -> list[str]:
-    focus = set(focus_symbols)
-    supported: set[str] = set()
-    for source in sources:
-        symbols = {str(value).upper() for value in source.get("symbols", [])}
-        if not focus.intersection(symbols):
-            continue
-        source_type = str(source.get("type", source.get("source_type", "")))
-        if source_type == "market":
-            supported.add("technical")
-        elif source_type == "fundamentals" and source.get("period_valid") is True:
-            supported.add("fundamental")
-        elif source_type in {"news", "event", "filing"}:
-            supported.add("news_event")
-    return [value for value in FOCUS_CLAIM_TYPES if value in supported] or ["technical"]
 
 
 def _number(value: object) -> float:

@@ -96,6 +96,8 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
             {
                 "id": "market-msft",
                 "provider": "twelve-data",
+                "source_type": "market",
+                "symbols": ["MSFT"],
                 "title": "MSFT market data",
                 "summary": "MSFT 上漲 2.1%。",
                 "url": "https://example.com/msft",
@@ -104,30 +106,69 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
         "investment_synthesis": {
             "market_view": {
                 "regime": "risk-on",
-                "summary": "大型科技股領漲，但利率風險仍需追蹤。",
+                "macro_view": "利率風險仍需追蹤。",
+                "technical_view": "大型科技股動能改善。",
+                "risk_chair_view": "市場偏多但保留利率風險。",
+                "evidence_refs": ["technical:MSFT:return_20d"],
                 "source_ids": ["market-msft"],
             },
             "market_drivers": [
                 {
                     "claim": "科技股動能改善。",
                     "causality": "likely",
+                    "evidence_refs": ["technical:MSFT:return_20d"],
                     "source_ids": ["market-msft"],
                 }
             ],
+            "watchlist_view": {
+                "summary": "觀察清單風險集中於大型科技股。",
+                "risk_level": "medium",
+                "source_ids": ["market-msft"],
+            },
             "focus_tickers": [
                 {
                     "symbol": "MSFT",
                     "ai_stance": "buy",
-                    "confidence": 0.78,
-                    "thesis": "趨勢與相對強弱同步改善。",
-                    "catalyst": "下一次財報。",
-                    "risk": "估值壓縮。",
-                    "trigger_condition": "站穩 20 日均線。",
-                    "invalidation_condition": "跌破 50 日均線。",
-                    "source_ids": ["market-msft"],
+                    "analyst_views": [
+                        {
+                            "role": "technical",
+                            "status": "supported",
+                            "view": "趨勢與相對強弱同步改善。",
+                            "evidence_refs": ["technical:MSFT:return_20d"],
+                            "source_ids": ["market-msft"],
+                        },
+                        {
+                            "role": "fundamental",
+                            "status": "insufficient_evidence",
+                            "view": "基本面證據不足。",
+                            "evidence_refs": [],
+                            "source_ids": [],
+                        },
+                    ],
+                    "bull_case": {
+                        "role": "bull",
+                        "status": "supported",
+                        "view": "趨勢延續可支持偏多觀點。",
+                        "evidence_refs": ["technical:MSFT:return_20d"],
+                        "source_ids": ["market-msft"],
+                    },
+                    "bear_case": {
+                        "role": "bear",
+                        "status": "supported",
+                        "view": "利率上行仍可能壓縮估值。",
+                        "evidence_refs": ["technical:MSFT:return_20d"],
+                        "source_ids": ["market-msft"],
+                    },
+                    "risk_chair": {
+                        "ai_stance": "buy",
+                        "quant_alignment": "aligned",
+                        "conclusion": "Quant 與 AI 一致偏多。",
+                        "unresolved_unknown": "後續基本面仍待確認。",
+                        "evidence_refs": ["technical:MSFT:return_20d"],
+                        "source_ids": ["market-msft"],
+                    },
                 }
             ],
-            "quant_ai_disagreements": [],
             "catalysts": [],
             "risk_summary": [
                 {
@@ -152,11 +193,20 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "觀察清單總覽" in html
     assert "持股損益" not in html
     assert "總成本" not in html
-    assert "重點行動板" in html
+    assert "市場投資委員會" in html
+    assert "Macro" in html
+    assert "Quant/Technical" in html
+    assert "Risk Chair" in html
+    assert "Bull" in html
+    assert "Bear" in html
+    assert "基本面證據不足" not in html
+    assert "重點標的委員會" in html
     assert "完整觀察清單" in html
     assert "資料／訊號品質" in html
     assert "6 項中" in html
-    assert "潛在觸發" in html
+    assert "分數怎麼看" in html
+    assert "趨勢 25%" in html
+    assert "資料／訊號品質不是勝率" in html
     assert "風險與資料品質" in html
     assert "https://example.com/msft" in html
     assert "附件" not in html

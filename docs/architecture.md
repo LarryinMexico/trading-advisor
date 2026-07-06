@@ -11,8 +11,9 @@ explicit live opt-in
   -> Finnhub news/events/profiles + SEC/FRED/BLS/official RSS
   -> normalize and persist non-sensitive research data in SQLite
   -> compute market regime, technical metrics, aligned fundamentals, and quant scores
-  -> send compact cited packet to Groq strict JSON Schema
-  -> validate source ids, freshness, coverage, and privacy
+  -> build prompt-local evidence refs from the existing payload and source catalog
+  -> run one compact Groq investment committee with strict JSON Schema
+  -> validate source ids, evidence roles, freshness, coverage, and privacy
   -> render redacted JSON/HTML diagnostics
   -> send self-contained Chinese watchlist email
 ```
@@ -46,6 +47,13 @@ same-symbol eligibility, and valid fundamental period. Market and macro sources 
 context; SEC filings and fundamentals never cross ticker boundaries. Unsupported prose is removed
 or treated as an observation.
 
+The committee is role separation inside one model call, not independent agents. Macro,
+Quant/Technical, Fundamental, News/Event, Bull, Bear, and Risk Chair may only cite evidence refs
+eligible for their role. The Risk Chair produces the final AI second opinion but cannot alter the
+deterministic score or stance. The schema caps focus analysis at three tickers; the free-tier
+prompt currently selects one to keep the complete response inside Groq's TPM limit. Python derives
+source ids from evidence refs and derives Quant/AI alignment from immutable quant and AI stances.
+
 ## Live provider routing
 
 The Phase 9 live path is explicitly enabled with `--use-live-data`. Twelve Data supplies at
@@ -58,8 +66,10 @@ Profiles use a seven-day SQLite cache. FRED supplies macro series, BLS supplies 
 Federal Reserve Monetary Policy RSS supplies official policy news, and CNBC is a fallback source.
 All text sources are deduplicated and ranked by direct relationship, freshness, and source quality.
 Finnhub company news must also match the configured ticker, company name, or explicit alias in the
-title/summary. Similar titles are clustered, each ticker retains only the highest-quality items,
-and an uncertain event direction remains neutral.
+title/summary. A provider endpoint or summary match alone does not establish the event subject.
+Only a confirmed headline subject may support a directional ticker claim; ambiguous or competitor
+news remains observation-only. Similar titles are clustered, each ticker retains only the
+highest-quality items, and an uncertain event direction remains neutral.
 The BLS calendar uses the official downloadable ICS endpoint and reuses the configured contact
 `SEC_USER_AGENT`; generic anonymous User-Agents may be rejected by BLS.
 

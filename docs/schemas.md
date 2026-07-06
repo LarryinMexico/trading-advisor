@@ -93,6 +93,19 @@ as point-in-time records rather than silently changing the source id used by an 
 - `warnings`: list of missing-data or guardrail warnings
 - `tickers`: watchlist rows
 
+Each `source_catalog` entry may additionally include `subject_symbol`, `subject_status`,
+`event_date`, `future_event`, `observation_only`, and `eligible_claim_types`. These fields are
+derived from existing source metadata for the LLM readiness gate; they do not create a second
+persisted fact store.
+
+Evidence-first `investment_synthesis` contains `market_view`, `market_drivers`, `watchlist_view`,
+`focus_tickers`, `catalysts`, and `risk_summary`. Each focus ticker contains up to three analyst
+views plus compact Bull, Bear, and Risk Chair conclusions. Supported role views cite prompt-local
+evidence refs; Python derives their source ids from the evidence index before validation and
+persistence. Python also derives the Risk Chair stance and Quant/AI alignment instead of asking the
+model to repeat those values. An `insufficient_evidence` view cites no evidence and may use an empty
+view string.
+
 `synthesis` includes:
 
 - `executive_summary`

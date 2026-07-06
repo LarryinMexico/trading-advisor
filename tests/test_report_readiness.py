@@ -177,6 +177,68 @@ def test_evidence_first_daily_rejects_ineligible_fundamental_claim(tmp_path: Pat
         )
 
 
+def test_evidence_first_daily_rejects_directional_ambiguous_news(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["source_catalog"].append(
+        {
+            "id": "news-msft-related",
+            "provider": "finnhub",
+            "source_type": "news",
+            "symbols": ["MSFT"],
+            "subject_status": "ambiguous",
+            "observation_only": True,
+            "title": "Competitor changes pricing",
+            "url": "https://example.com/competitor",
+        }
+    )
+    payload["investment_synthesis"]["focus_tickers"] = [
+        {
+            "symbol": "MSFT",
+            "ai_stance": "buy",
+            "analyst_views": [
+                {
+                    "role": "news_event",
+                    "status": "supported",
+                    "view": "競爭對手事件可能帶來正面影響。",
+                    "evidence_refs": ["source:news-msft-related"],
+                    "source_ids": ["news-msft-related"],
+                }
+            ],
+            "bull_case": {
+                "role": "bull",
+                "status": "insufficient_evidence",
+                "view": "正面證據不足。",
+                "evidence_refs": [],
+                "source_ids": [],
+            },
+            "bear_case": {
+                "role": "bear",
+                "status": "insufficient_evidence",
+                "view": "負面證據不足。",
+                "evidence_refs": [],
+                "source_ids": [],
+            },
+            "risk_chair": {
+                "ai_stance": "buy",
+                "quant_alignment": "disagreed",
+                "conclusion": "事件可能形成正面影響。",
+                "unresolved_unknown": "事件主體尚未確認。",
+                "evidence_refs": ["source:news-msft-related"],
+                "source_ids": ["news-msft-related"],
+            },
+        }
+    ]
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="claim source"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
 def test_evidence_first_daily_rejects_stale_fundamentals(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["tickers"][0]["fundamental_is_stale"] = True
@@ -238,8 +300,10 @@ def _evidence_payload() -> dict[str, object]:
     synthesis = {
         "market_view": {
             "regime": "risk-on",
-            "claim_type": "market",
-            "summary": "市場趨勢改善。",
+            "macro_view": "利率環境維持中性。",
+            "technical_view": "市場趨勢改善。",
+            "risk_chair_view": "整體風險仍可控。",
+            "evidence_refs": ["source:market-msft"],
             "source_ids": ["market-msft"],
         },
         "market_drivers": [],
@@ -250,7 +314,6 @@ def _evidence_payload() -> dict[str, object]:
             "source_ids": ["market-msft"],
         },
         "focus_tickers": [],
-        "quant_ai_disagreements": [],
         "catalysts": [],
         "risk_summary": [],
         "provider": {

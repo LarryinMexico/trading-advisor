@@ -71,46 +71,51 @@ All synthesis text must pass the same project guardrails as report rows:
 
 Live daily/weekly reports use Groq strict JSON Schema. The response contains exactly:
 
-- `market_view`: regime, concise Traditional Chinese view, source ids
+- `market_view`: regime plus separate Macro, Quant/Technical, and Risk Chair views
 - `market_drivers`: at most two cited claims with `confirmed`, `likely`, or `unknown`
 - `watchlist_view`: overall risk view for the configured research watchlist
-- `focus_tickers`: at most three independent AI stances with thesis, risk, and citations; symbols
-  and claim types are restricted dynamically to evidence included in the packet
-- `quant_ai_disagreements`: at most two explicit differences from deterministic quant stances
+- `focus_tickers`: schema maximum of three AI second opinions with Technical, Fundamental,
+  News/Event, Bull, Bear, and Risk Chair views; the free-tier prompt currently selects one
 - `catalysts`: at most two dated cited events
 - `risk_summary`: at most two cited risks
 
-Every judgment requires source ids present in the deterministic `source_catalog`. `confirmed`
-causality additionally requires a source explicitly marked as making that causal link. Missing,
-invented, or fixture source ids reject the report. All narrative fields must contain Traditional
-Chinese, while tickers, source names, and finance abbreviations may remain English.
+Supported judgments require prompt-local evidence refs. Python derives their source ids from the
+evidence index, rejects any supplied mismatch, and then validates the ids against the deterministic
+`source_catalog`. Missing, invented, cross-symbol, stale, or role-ineligible references reject the
+report. An `insufficient_evidence` role is an explicit abstention and therefore uses an empty
+evidence array. All narrative fields contain Traditional Chinese, while tickers, source names, and
+finance abbreviations may remain English.
 
-Every judgment also includes `claim_type`. Eligibility is enforced after generation:
+Eligibility is enforced after generation:
 
 - `market`, `macro`, and `policy` claims require market/macro/policy/news/event sources; company
   filings are not broad policy context.
 - `technical` claims require same-symbol market bars.
 - `fundamental` claims require same-symbol, period-valid fundamental sources.
-- `news_event` and `event` claims require same-symbol filing/news/event sources.
+- `news_event` claims require a confirmed same-symbol event subject. Endpoint tagging,
+  summary-only mentions, ambiguous subjects, and competitor events remain observation-only.
 - Broad `risk` claims cannot use a company filing or fundamental. Same-symbol company evidence is
   available only inside a typed ticker claim.
 - A source id that exists but does not semantically support the claim is invalid.
 
-Unverified statements are omitted or downgraded to observations. A dated source is required before
-the email calls an item a catalyst; otherwise it is a potential trigger.
+Unverified statements are omitted or downgraded to observations. Only a source with
+`event_date >= report_date` may be called a catalyst. VIX level and direction are separate
+evidence refs; yield or curve changes cannot imply risk-on without supporting growth and inflation
+evidence. Valuation, dividend, and growth adjectives require numeric fundamental evidence and a
+comparator.
 
 The compact source packet exposes this eligibility as `causal=true`. When no visible source has
 that flag, the request schema removes `confirmed` from the allowed causality values and the model
 must use `likely` or `unknown`. The parser retains the same rule as a second validation layer.
 
 The model cannot modify prices, financial values, deterministic quant scores, quant stances,
-signal quality, or evidence attribution. Within the single request it performs compact technical,
-fundamental, news, bull-case, bear-case, and risk-review passes before returning a final second
-opinion. The compact decision packet is bounded to approximately
-6,000 input tokens, and schema field/array limits control email length without cutting sentences.
-The Groq GPT-OSS request uses `reasoning_effort=low`, a 1,500-token completion ceiling, and at most
-8 compact sources. Focus output is capped at three tickers; drivers, disagreements, events, and
-risks are capped at two each so the complete strict-schema response remains below the free 8,000
-TPM guard.
-All 20 tickers keep a compact quant summary; only the three highest-priority rows include detailed
-fundamentals and trigger data.
+signal quality, or evidence attribution. Within one request it returns concise role conclusions,
+not chain-of-thought. Python derives role source ids, the Risk Chair stance, and Quant/AI
+disagreement instead of asking the model to repeat deterministic values. Schema field and array
+limits control email length without cutting sentences.
+The Groq GPT-OSS request uses `reasoning_effort=low`, a 2,000-token completion ceiling, and at most
+6 compact sources. Focus output is capped by schema at three tickers and currently selects one in
+the free-tier prompt; drivers, events, and risks are capped at two each so the complete
+strict-schema response remains below the free 8,000 TPM guard. All 20 tickers keep a compact quant
+summary. Detailed market and fundamental values are sent once through the prompt-local evidence
+index rather than duplicated in ticker rows.

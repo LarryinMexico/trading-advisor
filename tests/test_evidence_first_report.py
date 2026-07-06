@@ -159,6 +159,61 @@ def test_failed_calibration_downgrades_stance_but_keeps_factor_score() -> None:
     assert payload["quant_calibration_status"] == "failed"
 
 
+def test_source_catalog_preserves_subject_and_future_event_eligibility() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {symbol: _bars(symbol, step=1) for symbol in set(["NVDA", *universe.all_symbols])}
+    items = [
+        SourceItem(
+            id="news-nvda-launch",
+            source_type="news",
+            provider="finnhub",
+            external_id="news-1",
+            url="https://example.test/nvda-launch",
+            title="NVIDIA launches a platform",
+            published_at="2026-07-01",
+            fetched_at="2026-07-01T08:00:00+08:00",
+            summary="NVIDIA launched a platform.",
+            symbols=("NVDA",),
+            raw={
+                "subject_symbol": "NVDA",
+                "subject_status": "confirmed",
+                "observation_only": False,
+            },
+        ),
+        SourceItem(
+            id="event-nvda-earnings",
+            source_type="event",
+            provider="finnhub",
+            external_id="earnings:NVDA:2026-07-08",
+            url=None,
+            title="NVDA earnings scheduled",
+            published_at="2026-07-08",
+            fetched_at="2026-07-01T08:00:00+08:00",
+            summary="NVDA earnings are scheduled for 2026-07-08.",
+            symbols=("NVDA",),
+            raw={"event_type": "earnings", "event_date": "2026-07-08"},
+        ),
+    ]
+
+    payload = build_evidence_first_payload(
+        items=items,
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="daily",
+        report_date="2026-07-03",
+    )
+    catalog = {item["id"]: item for item in payload["source_catalog"]}
+
+    assert catalog["news-nvda-launch"]["subject_symbol"] == "NVDA"
+    assert catalog["news-nvda-launch"]["eligible_claim_types"] == ["news_event"]
+    assert catalog["event-nvda-earnings"]["future_event"] is True
+    assert catalog["event-nvda-earnings"]["event_date"] == "2026-07-08"
+
+
 def _bars(symbol: str, *, step: float) -> list[MarketBar]:
     bars = []
     start = date(2026, 4, 1)

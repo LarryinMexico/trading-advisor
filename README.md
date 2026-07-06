@@ -53,6 +53,10 @@ score threshold.
 Live report JSON includes deterministic market regime, technical metrics, aligned fundamentals,
 quant scores, source catalog, provider health, and strict-schema Groq synthesis. Groq may add a
 second opinion but cannot change quant scores, quant stances, source attribution, or market data.
+The single Groq request acts as a compact investment committee: Macro, Quant/Technical,
+Fundamental, News/Event, Bull, Bear, and Risk Chair. The free-tier prompt currently selects the
+single highest-priority, best-supported ticker for role-by-role review; the schema permits up to
+three. All configured tickers remain in the deterministic table.
 
 ## How Quant Scores Work
 
@@ -180,8 +184,13 @@ HTML email. No HTML or JSON attachment is sent. The email covers the configured 
 not require or process private holdings, quantities, cost basis, market value, or P&L.
 
 Email readiness requires complete/fresh watchlist and market-universe data, zero fixture
-evidence, and valid cited Groq synthesis. Failure sends a sanitized data-quality alert instead of
-investment conclusions.
+evidence, confirmed company-news subjects for directional claims, future-dated catalysts, and
+valid cited Groq synthesis. Failure sends a sanitized data-quality alert instead of investment
+conclusions.
+
+The email includes a short score guide. `+25` or above is `buy`, `-25` or below is `sell`, and the
+middle range is `watch`; coverage below `75%` forces `watch`. Signal quality describes data
+coverage, freshness, and agreement, not win probability.
 
 GitHub Actions runs:
 

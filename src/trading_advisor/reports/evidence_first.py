@@ -92,7 +92,7 @@ def build_evidence_first_payload(
         "quant_calibration_status": calibration_status,
         "warnings": _warnings(rows, regime),
         "tickers": rows,
-        "source_catalog": [_catalog_item(item) for item in all_items],
+        "source_catalog": [_catalog_item(item, report_date=report_date) for item in all_items],
     }
     validate_report_payload(payload)
     return payload
@@ -252,7 +252,17 @@ def _vix_values(items: list[SourceItem]) -> tuple[float | None, float | None]:
     )
 
 
-def _catalog_item(item: SourceItem) -> dict[str, object]:
+def _catalog_item(item: SourceItem, *, report_date: str) -> dict[str, object]:
+    event_date = item.raw.get("event_date")
+    if not isinstance(event_date, str) and item.source_type == "event":
+        event_date = item.published_at
+    subject_status = str(
+        item.raw.get(
+            "subject_status",
+            "market" if item.raw.get("market_context") is True else "confirmed",
+        )
+    )
+    observation_only = bool(item.raw.get("observation_only", subject_status == "ambiguous"))
     return {
         "id": item.id,
         "provider": item.provider,
@@ -264,7 +274,29 @@ def _catalog_item(item: SourceItem) -> dict[str, object]:
         "symbols": list(item.symbols),
         "causal_link_explicit": item.raw.get("causal_link_explicit") is True,
         "period_valid": item.raw.get("period_valid"),
+        "subject_symbol": item.raw.get("subject_symbol"),
+        "subject_status": subject_status,
+        "event_date": event_date,
+        "future_event": bool(event_date and event_date >= report_date),
+        "observation_only": observation_only,
+        "eligible_claim_types": _eligible_claim_types(item, observation_only=observation_only),
     }
+
+
+def _eligible_claim_types(item: SourceItem, *, observation_only: bool) -> list[str]:
+    if observation_only:
+        return []
+    if item.source_type == "market":
+        return ["market", "technical"]
+    if item.source_type == "macro":
+        return ["market", "macro", "risk"]
+    if item.source_type == "fundamentals":
+        return ["fundamental"] if item.raw.get("period_valid") is True else []
+    if item.source_type == "event":
+        return ["event", "news_event"]
+    if item.source_type in {"news", "filing"}:
+        return ["market", "risk"] if item.raw.get("market_context") is True else ["news_event"]
+    return []
 
 
 def _dedupe_items(items: list[SourceItem]) -> list[SourceItem]:

@@ -30,6 +30,7 @@ def parse_company_news(
         symbols=(normalized,),
         fetched_at=fetched_at,
         required_terms=(normalized, *aliases),
+        subject_symbol=normalized,
         max_items=max_items,
     )
 
@@ -81,7 +82,14 @@ def parse_earnings_calendar(
                 fetched_at=fetched,
                 summary=f"{symbol} earnings are scheduled for {event_date} ({hour}).",
                 symbols=(symbol,),
-                raw={**entry, "event_type": "earnings"},
+                raw={
+                    **entry,
+                    "event_type": "earnings",
+                    "event_date": event_date,
+                    "subject_symbol": symbol,
+                    "subject_status": "confirmed",
+                    "observation_only": False,
+                },
             )
         )
     return items
@@ -143,6 +151,7 @@ def _parse_news(
     fetched_at: str | None,
     market_context: bool = False,
     required_terms: tuple[str, ...] = (),
+    subject_symbol: str | None = None,
     max_items: int | None = None,
 ) -> list[SourceItem]:
     if not isinstance(payload, list):
@@ -166,6 +175,10 @@ def _parse_news(
         combined = f"{headline} {summary}"
         if required_terms and not any(_contains_term(combined, term) for term in required_terms):
             continue
+        subject_confirmed = bool(
+            subject_symbol
+            and any(_contains_term(_headline_subject(headline), term) for term in required_terms)
+        )
         candidates.append(
             SourceItem(
                 id=f"finnhub-news-{external_id}",
@@ -183,6 +196,15 @@ def _parse_news(
                     "market_context": market_context,
                     "entity_match": bool(required_terms),
                     "event_direction": 0,
+                    "subject_symbol": subject_symbol if subject_confirmed else None,
+                    "subject_status": (
+                        "market"
+                        if market_context
+                        else "confirmed"
+                        if subject_confirmed
+                        else "ambiguous"
+                    ),
+                    "observation_only": not market_context and not subject_confirmed,
                 },
             )
         )
@@ -202,6 +224,10 @@ def _parse_news(
         if max_items is not None and len(items) >= max_items:
             break
     return items
+
+
+def _headline_subject(headline: str) -> str:
+    return re.split(r":|\s[-–—|]\s", headline, maxsplit=1)[0]
 
 
 def _contains_term(text: str, term: str) -> bool:

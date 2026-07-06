@@ -39,6 +39,7 @@ def render_email_summary(payload: dict[str, object]) -> str:
         f"{_focus_section(tickers, synthesis, sources)}"
         f"{_weekly_changes_section(tickers) if report_type == 'weekly' else ''}"
         f"{_watchlist_section(tickers, weekly=report_type == 'weekly')}"
+        f"{_score_guide_section(weekly=report_type == 'weekly')}"
         f"{_catalyst_section(synthesis, sources)}"
         f"{_risk_section(payload, synthesis, sources)}"
         "</main>\n"
@@ -115,14 +116,25 @@ def _market_section(
             f'<p class="muted">前週環境：{escape(str(market["previous_regime"]))}；'
             f"本週變化：{escape(str(market.get('regime_change', 'changed')))}。</p>"
         )
-    summary = escape(str(view.get("summary", "市場觀點資料不足。")))
+    committee = [
+        ("Macro", view.get("macro_view")),
+        ("Quant/Technical", view.get("technical_view")),
+        ("Risk Chair", view.get("risk_chair_view")),
+    ]
+    committee_lines = "".join(
+        f"<li><strong>{label}</strong>：{escape(str(text))}</li>"
+        for label, text in committee
+        if text
+    )
     citations = _citation_links(view.get("source_ids"), sources)
     signal_summary = _regime_signal_summary(market)
     return (
         '<section class="panel"><h2>市場環境</h2>'
         f'<p><span class="regime regime-{escape(regime)}">{escape(regime.upper())}</span> '
         f"{signal_summary}；訊號一致性 {_percent(market.get('agreement'))}。</p>"
-        f"<p>{summary}{citations}</p>"
+        '<h3 class="committee-title">市場投資委員會</h3>'
+        f'<ul class="committee-list">{committee_lines or "<li>市場觀點資料不足。</li>"}</ul>'
+        f"{citations}"
         + (f'<table class="market-strip"><tr>{"".join(cells)}</tr></table>' if cells else "")
         + sector_line
         + regime_change
@@ -176,35 +188,76 @@ def _focus_section(
     sources: dict[str, dict[str, object]],
 ) -> str:
     by_symbol = {str(row.get("symbol")): row for row in tickers}
-    focus = [item for item in synthesis.get("focus_tickers", []) if isinstance(item, dict)][:5]
+    focus = [item for item in synthesis.get("focus_tickers", []) if isinstance(item, dict)][:3]
     if not focus:
         return (
-            '<section class="panel"><h2>重點行動板</h2>'
+            '<section class="panel"><h2>重點標的委員會</h2>'
             "<p>目前沒有足夠證據形成重點標的。</p></section>"
         )
-    rows = []
+    cards = []
+    role_labels = {"technical": "Technical", "fundamental": "Fundamental", "news_event": "News"}
     for item in focus:
         symbol = str(item.get("symbol", ""))
         quant = _effective_quant_stance(by_symbol.get(symbol, {}))
-        ticker = by_symbol.get(symbol, {})
         ai = str(item.get("ai_stance", "watch"))
-        disagreement = "分歧" if quant != ai else "一致"
-        potential_trigger = item.get("catalyst") or ticker.get("trigger_condition") or "待確認"
-        rows.append(
-            "<tr>"
-            f'<td class="symbol">{escape(symbol)}</td>'
-            f'<td>{escape(quant)} / {escape(ai)}<br><span class="muted">{disagreement}</span></td>'
-            f"<td>{escape(str(item.get('thesis', '')))}"
-            f"{_citation_links(item.get('source_ids'), sources)}</td>"
-            f"<td>{escape(str(potential_trigger))}</td>"
-            f"<td>{escape(str(item.get('risk', '')))}</td>"
-            "</tr>"
+        alignment = "一致" if quant == ai else "分歧"
+        lines = []
+        for view in item.get("analyst_views", []):
+            if not isinstance(view, dict) or view.get("status") != "supported":
+                continue
+            label = role_labels.get(str(view.get("role")), str(view.get("role", "Analyst")))
+            lines.append(
+                f"<li><strong>{escape(label)}</strong>：{escape(str(view.get('view', '')))}"
+                f"{_citation_links(view.get('source_ids'), sources)}</li>"
+            )
+        for field, label in (("bull_case", "Bull"), ("bear_case", "Bear")):
+            view = _dict(item.get(field))
+            if view.get("status") == "supported":
+                lines.append(
+                    f"<li><strong>{label}</strong>：{escape(str(view.get('view', '')))}"
+                    f"{_citation_links(view.get('source_ids'), sources)}</li>"
+                )
+        chair = _dict(item.get("risk_chair"))
+        lines.append(
+            f"<li><strong>Risk Chair</strong>：{escape(str(chair.get('conclusion', '待確認')))} "
+            f'<span class="muted">Quant {escape(quant)} / AI {escape(ai)}，{alignment}</span>'
+            f"{_citation_links(chair.get('source_ids'), sources)}</li>"
         )
+        unknown = str(chair.get("unresolved_unknown", "")).strip()
+        if unknown:
+            lines.append(f'<li class="muted"><strong>未解問題</strong>：{escape(unknown)}</li>')
+        cards.append(
+            '<article class="focus-card">'
+            f"<h3>{escape(symbol)}</h3><ul>{''.join(lines)}</ul>"
+            "</article>"
+        )
+    return f'<section class="panel"><h2>重點標的委員會</h2>{"".join(cards)}</section>'
+
+
+def _score_guide_section(*, weekly: bool) -> str:
+    labels = {
+        "trend": "趨勢",
+        "relative_strength": "相對強弱",
+        "momentum": "動能",
+        "volume_volatility": "量價／波動",
+        "events": "事件",
+        "regime": "市場環境",
+        "growth": "成長",
+        "profitability_cashflow": "獲利／現金流",
+        "balance_sheet": "資產負債表",
+        "valuation": "估值",
+        "catalysts": "催化劑",
+        "medium_trend": "中期趨勢",
+        "macro": "Macro",
+    }
+    weights = STRATEGIC_WEIGHTS if weekly else TACTICAL_WEIGHTS
+    formula = " + ".join(f"{labels[name]} {weight:.0%}" for name, weight in weights.items())
     return (
-        '<section class="panel"><h2>重點行動板</h2><table class="digest-table">'
-        "<thead><tr><th>標的</th><th>Quant / AI</th><th>投資觀點</th>"
-        "<th>潛在觸發</th><th>風險</th></tr></thead>"
-        f"<tbody>{''.join(rows)}</tbody></table></section>"
+        '<section class="panel"><h2>分數怎麼看</h2>'
+        f"<p>{escape(formula)}</p>"
+        '<p class="muted">分數 ≥ 25 為 Buy，≤ -25 為 Sell，其餘為 Watch；'
+        "資料覆蓋率低於 75% 強制 Watch。資料／訊號品質不是勝率或上漲機率。</p>"
+        "</section>"
     )
 
 

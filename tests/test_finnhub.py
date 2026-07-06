@@ -27,6 +27,31 @@ def test_finnhub_company_news_preserves_source_metadata() -> None:
     assert items[0].symbols == ("NVDA",)
     assert items[0].url == "https://example.test/nvda-platform"
     assert items[0].raw["source"] == "Reuters"
+    assert items[0].raw["subject_symbol"] == "NVDA"
+    assert items[0].raw["subject_status"] == "confirmed"
+    assert items[0].raw["observation_only"] is False
+
+
+def test_finnhub_company_news_marks_summary_only_match_as_ambiguous() -> None:
+    items = parse_company_news(
+        "COST",
+        [
+            {
+                "id": 13,
+                "datetime": 1782864000,
+                "headline": "Sam's Club changes its holiday opening schedule",
+                "summary": "Costco may face a different holiday traffic pattern.",
+                "source": "Example",
+                "url": "https://example.test/sams-club",
+            }
+        ],
+        aliases=("Costco",),
+    )
+
+    assert len(items) == 1
+    assert items[0].raw["subject_symbol"] is None
+    assert items[0].raw["subject_status"] == "ambiguous"
+    assert items[0].raw["observation_only"] is True
 
 
 def test_finnhub_company_news_rejects_provider_tag_without_entity_match() -> None:

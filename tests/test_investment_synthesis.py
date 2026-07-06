@@ -5,6 +5,7 @@ import pytest
 from trading_advisor.llm.investment_synthesis import (
     INVESTMENT_SYNTHESIS_SCHEMA,
     add_investment_synthesis_to_payload,
+    build_evidence_index,
     build_investment_prompt,
     build_investment_schema,
     parse_investment_synthesis,
@@ -15,36 +16,137 @@ from trading_advisor.settings import ProviderConfig, ProviderDefinition
 def test_investment_synthesis_accepts_chinese_cited_dual_track_judgment() -> None:
     parsed = parse_investment_synthesis(
         json.dumps(_valid_response(), ensure_ascii=False),
-        valid_source_ids={"market-spy", "news-nvda"},
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
         valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
     )
 
     assert parsed["market_view"]["regime"] == "risk-on"
     assert parsed["focus_tickers"][0]["ai_stance"] == "buy"
-    assert parsed["focus_tickers"][0]["source_ids"] == ["news-nvda"]
+    assert parsed["focus_tickers"][0]["risk_chair"]["quant_alignment"] == "aligned"
+
+
+def test_investment_synthesis_derives_source_ids_from_evidence_refs() -> None:
+    response = _valid_response()
+
+    def remove_redundant_ids(value: object) -> None:
+        if isinstance(value, dict):
+            if "evidence_refs" in value:
+                value.pop("source_ids", None)
+            for child in value.values():
+                remove_redundant_ids(child)
+        elif isinstance(value, list):
+            for child in value:
+                remove_redundant_ids(child)
+
+    remove_redundant_ids(response)
+    response["focus_tickers"][0]["risk_chair"].pop("ai_stance")
+    response["focus_tickers"][0]["risk_chair"].pop("quant_alignment")
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+        quant_stances={"NVDA": "buy"},
+    )
+
+    assert parsed["market_view"]["source_ids"] == ["market-spy"]
+    assert parsed["focus_tickers"][0]["bull_case"]["source_ids"] == [
+        "market-nvda",
+        "news-nvda",
+    ]
+    assert parsed["focus_tickers"][0]["risk_chair"]["ai_stance"] == "buy"
+    assert parsed["focus_tickers"][0]["risk_chair"]["quant_alignment"] == "aligned"
+
+
+def test_investment_synthesis_accepts_empty_insufficient_evidence_view() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["analyst_views"][0] = {
+        "role": "technical",
+        "status": "insufficient_evidence",
+        "view": "",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+    )
+
+    assert parsed["focus_tickers"][0]["analyst_views"][0]["view"] == ""
+
+
+def test_risk_chair_accepts_macro_context_without_relaxing_ticker_roles() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = ["macro:VIXCLS:level"]
+    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["fred-vix"]
+    response["market_view"]["source_ids"] = ["fred-vix", "market-spy"]
+    evidence = _evidence_index()
+    evidence["macro:VIXCLS:level"] = {
+        "symbol": None,
+        "roles": ["macro", "risk_chair"],
+        "source_ids": ["fred-vix"],
+        "observation_only": False,
+        "value": 16.0,
+        "comparator": "VIX 20 threshold",
+    }
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda", "fred-vix"},
+        valid_symbols={"NVDA"},
+        evidence_index=evidence,
+        source_catalog=[
+            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
+            {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
+            {"id": "fred-vix", "source_type": "macro", "symbols": []},
+        ],
+    )
+
+    assert parsed["focus_tickers"][0]["risk_chair"]["source_ids"] == ["fred-vix"]
+
+
+def test_risk_chair_accepts_no_unresolved_unknown() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["risk_chair"]["unresolved_unknown"] = ""
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+    )
+
+    assert parsed["focus_tickers"][0]["risk_chair"]["unresolved_unknown"] == ""
 
 
 def test_investment_synthesis_rejects_unknown_source_ids() -> None:
     response = _valid_response()
     response["market_drivers"][0]["source_ids"] = ["invented-source"]
 
-    with pytest.raises(ValueError, match="unknown source id"):
+    with pytest.raises(ValueError, match="source_ids do not match evidence_refs"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda"},
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
         )
 
 
 def test_investment_synthesis_requires_traditional_chinese_analysis() -> None:
     response = _valid_response()
-    response["market_view"]["summary"] = "Markets moved higher."
+    response["market_view"]["macro_view"] = "Markets moved higher."
 
     with pytest.raises(ValueError, match="Traditional Chinese"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda"},
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
         )
 
 
@@ -70,12 +172,71 @@ def test_investment_prompt_is_compact_and_research_only() -> None:
     assert len(prompt) < 5_000
     assert "繁體中文" in prompt
     assert "部位大小" in prompt
-    assert "七個頂層欄位都不得省略" in prompt
+    assert "六個頂層欄位都不得省略" in prompt
     assert "沒有內容也必須輸出 []" in prompt
     assert "watchlist_view" in prompt
+    assert "只選 1 檔" in prompt
+    assert "same symbol" in prompt
+    assert "bull_case.role=bull" in prompt
     assert "portfolio_view" not in prompt
     assert INVESTMENT_SYNTHESIS_SCHEMA["additionalProperties"] is False
     assert INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["maxItems"] == 3
+    assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["source_ids"]["maxItems"] == 3
+    assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["evidence_refs"]["maxItems"] == 5
+    risk_chair = INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["items"]["properties"][
+        "risk_chair"
+    ]
+    assert "ai_stance" not in risk_chair["properties"]
+    assert "quant_alignment" not in risk_chair["properties"]
+    assert (
+        INVESTMENT_SYNTHESIS_SCHEMA["properties"]["market_view"]["properties"]["macro_view"][
+            "maxLength"
+        ]
+        == 120
+    )
+    assert (
+        INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["role_view"]["properties"]["view"]["maxLength"] == 80
+    )
+
+
+def test_evidence_index_does_not_duplicate_structured_sources() -> None:
+    evidence = build_evidence_index(
+        {
+            "market_overview": {
+                "macro": {"VIXCLS": {"value": 16.0, "change": 0.2, "source_id": "fred-vix"}}
+            },
+            "tickers": [],
+            "source_catalog": [
+                {
+                    "id": "fred-vix",
+                    "source_type": "macro",
+                    "title": "VIX",
+                    "summary": "latest observation",
+                },
+                {
+                    "id": "news-nvda",
+                    "source_type": "news",
+                    "symbols": ["NVDA"],
+                    "title": "NVIDIA update",
+                    "summary": "confirmed company event",
+                    "subject_status": "confirmed",
+                },
+            ],
+        },
+        sources=[
+            {"id": "fred-vix", "type": "macro", "text": "VIX latest observation"},
+            {
+                "id": "news-nvda",
+                "type": "news",
+                "text": "NVIDIA update",
+                "symbols": ["NVDA"],
+            },
+        ],
+    )
+
+    assert "macro:VIXCLS:level" in evidence
+    assert "source:fred-vix" not in evidence
+    assert "source:news-nvda" in evidence
 
 
 def test_investment_prompt_disallows_confirmed_without_explicit_causal_source() -> None:
@@ -119,15 +280,23 @@ def test_investment_schema_restricts_focus_to_packet_evidence() -> None:
     schema = build_investment_schema(
         allow_confirmed=False,
         focus_symbols=["GOOGL", "JPM"],
-        focus_claim_types=["news_event"],
+        evidence_refs=["technical:GOOGL:return_20d"],
+        source_ids=["market-googl", "fundamental-googl"],
     )
     properties = schema["properties"]
     focus_properties = properties["focus_tickers"]["items"]["properties"]
-    disagreement_properties = properties["quant_ai_disagreements"]["items"]["properties"]
 
     assert focus_properties["symbol"]["enum"] == ["GOOGL", "JPM"]
-    assert focus_properties["claim_type"]["enum"] == ["news_event"]
-    assert disagreement_properties["symbol"]["enum"] == ["GOOGL", "JPM"]
+    assert focus_properties["analyst_views"]["items"] == {"$ref": "#/$defs/role_view"}
+    assert "role_evidence_refs" not in schema["$defs"]
+    assert schema["$defs"]["evidence_refs"]["items"]["enum"] == ["technical:GOOGL:return_20d"]
+    assert schema["$defs"]["source_id"]["enum"] == [
+        "market-googl",
+        "fundamental-googl",
+    ]
+    assert schema["$defs"]["source_ids"]["items"] == {"$ref": "#/$defs/source_id"}
+    assert "role_source_id" not in schema["$defs"]
+    assert "source_ids" not in schema["$defs"]["role_view"]["properties"]
 
 
 def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) -> None:
@@ -144,15 +313,33 @@ def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) ->
     payload: dict[str, object] = {
         "report_type": "daily",
         "report_date": "2026-07-02",
-        "market_overview": {"regime": "risk-on"},
+        "market_overview": {
+            "regime": "risk-on",
+            "macro": {
+                "VIXCLS": {
+                    "value": 16.0,
+                    "change": -0.2,
+                    "source_id": "market-spy",
+                }
+            },
+        },
         "tickers": [
+            {
+                "symbol": "SPY",
+                "stance": "watch",
+                "score": 0,
+                "confidence": 0.8,
+                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
+                "source_ids": ["market-spy"],
+            },
             {
                 "symbol": "NVDA",
                 "stance": "buy",
                 "score": 50,
                 "confidence": 0.8,
-                "source_ids": ["news-nvda"],
-            }
+                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
+                "source_ids": ["market-nvda", "news-nvda"],
+            },
         ],
         "source_catalog": [
             {
@@ -162,10 +349,19 @@ def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) ->
                 "causal_link_explicit": False,
             },
             {
+                "id": "market-nvda",
+                "source_type": "market",
+                "symbols": ["NVDA"],
+                "causal_link_explicit": False,
+            },
+            {
                 "id": "news-nvda",
                 "source_type": "news",
                 "symbols": ["NVDA"],
                 "causal_link_explicit": False,
+                "subject_status": "confirmed",
+                "subject_symbol": "NVDA",
+                "observation_only": False,
             },
         ],
     }
@@ -253,20 +449,24 @@ def test_investment_prompt_stays_within_budget_for_full_watchlist() -> None:
     packet = json.loads(prompt.split("\n\n", 1)[1])
 
     assert len(prompt) < 7_000
-    assert len(packet["sources"]) <= 8
-    assert sum("f" in row for row in packet["tickers"]) <= 3
-    assert sum("trigger" in row for row in packet["tickers"]) <= 3
+    assert len(packet["sources"]) <= 6
+    assert all(len(str(source.get("text", ""))) <= 50 for source in packet["sources"])
+    assert all("roles" not in item for item in packet["evidence"])
+    assert all(item.get("v") is not None for item in packet["evidence"] if "v" in item)
+    assert "role_source_ids" not in packet
+    assert all(set(row) <= {"s", "q", "v", "c"} for row in packet["tickers"])
 
 
 def test_investment_synthesis_rejects_overlong_narrative() -> None:
     response = _valid_response()
-    response["market_view"]["summary"] = "市場" * 301
+    response["market_view"]["macro_view"] = "市場" * 301
 
     with pytest.raises(ValueError, match="length limit"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda"},
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
         )
 
 
@@ -277,22 +477,31 @@ def test_confirmed_market_cause_requires_explicit_causal_source() -> None:
     with pytest.raises(ValueError, match="explicit causal source"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda"},
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
             confirmed_source_ids=set(),
+            evidence_index=_evidence_index(),
         )
 
 
 def test_fundamental_claim_rejects_market_only_source() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["claim_type"] = "fundamental"
-    response["focus_tickers"][0]["source_ids"] = ["market-spy"]
+    response["focus_tickers"][0]["analyst_views"] = [
+        {
+            "role": "fundamental",
+            "status": "supported",
+            "view": "營收成長維持正向。",
+            "evidence_refs": ["technical:NVDA:return_20d"],
+            "source_ids": ["market-nvda"],
+        }
+    ]
 
     with pytest.raises(ValueError, match="claim source is not eligible"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda"},
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
             source_catalog=[
                 {
                     "id": "market-spy",
@@ -300,8 +509,8 @@ def test_fundamental_claim_rejects_market_only_source() -> None:
                     "symbols": ["SPY"],
                 },
                 {
-                    "id": "news-nvda",
-                    "source_type": "news",
+                    "id": "market-nvda",
+                    "source_type": "market",
                     "symbols": ["NVDA"],
                 },
             ],
@@ -310,13 +519,30 @@ def test_fundamental_claim_rejects_market_only_source() -> None:
 
 def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["claim_type"] = "fundamental"
-    response["focus_tickers"][0]["source_ids"] = ["fundamental-nvda"]
+    response["focus_tickers"][0]["analyst_views"] = [
+        {
+            "role": "fundamental",
+            "status": "supported",
+            "view": "營收年增百分之三十，成長動能正向。",
+            "evidence_refs": ["fundamental:NVDA:revenue_yoy_pct"],
+            "source_ids": ["fundamental-nvda"],
+        }
+    ]
+    evidence_index = _evidence_index()
+    evidence_index["fundamental:NVDA:revenue_yoy_pct"] = {
+        "symbol": "NVDA",
+        "roles": ["fundamental", "bull", "bear", "risk_chair"],
+        "source_ids": ["fundamental-nvda"],
+        "observation_only": False,
+        "value": 30.0,
+        "comparator": "prior-year period",
+    }
 
     parsed = parse_investment_synthesis(
         json.dumps(response, ensure_ascii=False),
-        valid_source_ids={"market-spy", "news-nvda", "fundamental-nvda"},
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda", "fundamental-nvda"},
         valid_symbols={"NVDA"},
+        evidence_index=evidence_index,
         source_catalog=[
             {
                 "id": "market-spy",
@@ -329,6 +555,11 @@ def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
                 "symbols": ["NVDA"],
             },
             {
+                "id": "market-nvda",
+                "source_type": "market",
+                "symbols": ["NVDA"],
+            },
+            {
                 "id": "fundamental-nvda",
                 "source_type": "fundamentals",
                 "symbols": ["NVDA"],
@@ -337,7 +568,7 @@ def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
         ],
     )
 
-    assert parsed["focus_tickers"][0]["claim_type"] == "fundamental"
+    assert parsed["focus_tickers"][0]["analyst_views"][0]["role"] == "fundamental"
 
 
 def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
@@ -347,10 +578,12 @@ def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
     with pytest.raises(ValueError, match="claim source is not eligible"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda", "filing-tlt"},
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda", "filing-tlt"},
             valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
             source_catalog=[
                 {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+                {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
                 {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
                 {"id": "filing-tlt", "source_type": "filing", "symbols": ["TLT"]},
             ],
@@ -359,20 +592,40 @@ def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
 
 def test_pipeline_claim_cannot_use_companyfacts_alone() -> None:
     response = _valid_response()
-    response["focus_tickers"][0].update(
+    response["focus_tickers"][0]["symbol"] = "LLY"
+    response["focus_tickers"][0]["analyst_views"] = [
         {
-            "symbol": "LLY",
-            "claim_type": "fundamental",
-            "thesis": "新藥研發管線強勁，FDA approval 可能推動成長。",
+            "role": "fundamental",
+            "status": "supported",
+            "view": "新藥研發管線強勁，FDA approval 可能推動成長。",
+            "evidence_refs": ["fundamental:LLY:revenue_yoy_pct"],
             "source_ids": ["fundamental-lly"],
         }
-    )
+    ]
+    response["focus_tickers"][0]["bull_case"]["source_ids"] = ["fundamental-lly"]
+    response["focus_tickers"][0]["bull_case"]["evidence_refs"] = ["fundamental:LLY:revenue_yoy_pct"]
+    response["focus_tickers"][0]["bear_case"]["source_ids"] = ["fundamental-lly"]
+    response["focus_tickers"][0]["bear_case"]["evidence_refs"] = ["fundamental:LLY:revenue_yoy_pct"]
+    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["fundamental-lly"]
+    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = [
+        "fundamental:LLY:revenue_yoy_pct"
+    ]
+    evidence_index = _evidence_index()
+    evidence_index["fundamental:LLY:revenue_yoy_pct"] = {
+        "symbol": "LLY",
+        "roles": ["fundamental", "bull", "bear", "risk_chair"],
+        "source_ids": ["fundamental-lly"],
+        "observation_only": False,
+        "value": 30.0,
+        "comparator": "prior-year period",
+    }
 
     with pytest.raises(ValueError, match="event claim requires event evidence"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "news-nvda", "fundamental-lly"},
             valid_symbols={"LLY"},
+            evidence_index=evidence_index,
             source_catalog=[
                 {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
                 {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
@@ -386,12 +639,125 @@ def test_pipeline_claim_cannot_use_companyfacts_alone() -> None:
         )
 
 
+def test_observation_only_evidence_cannot_support_buy_stance() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["analyst_views"] = [
+        {
+            "role": "news_event",
+            "status": "supported",
+            "view": "競爭對手事件可能影響公司。",
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
+        }
+    ]
+    evidence = _evidence_index()
+    evidence["source:news-nvda"]["observation_only"] = True
+
+    with pytest.raises(ValueError, match="observation-only"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=evidence,
+        )
+
+
+def test_macro_view_rejects_risk_on_claim_from_rising_yield_alone() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "十年期殖利率上升，支撐風險資產並提升風險偏好。"
+    response["market_view"]["evidence_refs"] = ["macro:DGS10:change"]
+    evidence = _evidence_index()
+    evidence["macro:DGS10:change"] = {
+        "symbol": None,
+        "roles": ["macro"],
+        "source_ids": ["market-spy"],
+        "observation_only": True,
+        "value": 0.04,
+        "comparator": "previous observation",
+    }
+
+    with pytest.raises(ValueError, match="yield change cannot imply risk-on"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=evidence,
+        )
+
+
+def test_vix_direction_requires_direction_evidence() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "VIX 低於二十且持續下降。"
+    response["market_view"]["evidence_refs"] = ["macro:VIXCLS:level"]
+
+    with pytest.raises(ValueError, match="VIX direction requires change evidence"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_valuation_language_requires_fundamental_comparator() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["bull_case"]["view"] = "目前估值便宜，具備上行空間。"
+
+    with pytest.raises(ValueError, match="valuation language requires fundamental comparator"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_past_event_cannot_be_rendered_as_catalyst() -> None:
+    response = _valid_response()
+    response["catalysts"] = [
+        {
+            "date": "2026-06-01",
+            "claim_type": "event",
+            "title": "已公布的歷史事件。",
+            "symbols": ["NVDA"],
+            "evidence_refs": ["source:past-event"],
+            "source_ids": ["past-event"],
+        }
+    ]
+    evidence = _evidence_index()
+    evidence["source:past-event"] = {
+        "symbol": "NVDA",
+        "roles": ["news_event", "bull", "bear", "risk_chair"],
+        "source_ids": ["past-event"],
+        "observation_only": False,
+        "future_event": False,
+        "value": "歷史事件",
+        "comparator": None,
+    }
+
+    with pytest.raises(ValueError, match="future event"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda", "past-event"},
+            valid_symbols={"NVDA"},
+            evidence_index=evidence,
+            source_catalog=[
+                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+                {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
+                {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
+                {"id": "past-event", "source_type": "event", "symbols": ["NVDA"]},
+            ],
+        )
+
+
 def _valid_response() -> dict[str, object]:
     return {
         "market_view": {
             "regime": "risk-on",
-            "claim_type": "market",
-            "summary": "大盤趨勢偏多，但仍需留意利率變化。",
+            "macro_view": "波動水準偏低，但利率方向仍需持續觀察。",
+            "technical_view": "大盤二十日趨勢仍偏多。",
+            "risk_chair_view": "風險環境偏多，但不把利率變動直接視為利多。",
+            "evidence_refs": ["macro:VIXCLS:level", "technical:SPY:return_20d"],
             "source_ids": ["market-spy"],
         },
         "market_drivers": [
@@ -399,6 +765,7 @@ def _valid_response() -> dict[str, object]:
                 "claim": "主要指數上漲與殖利率回落同時發生。",
                 "claim_type": "market",
                 "causality": "likely",
+                "evidence_refs": ["technical:SPY:return_20d"],
                 "source_ids": ["market-spy"],
             }
         ],
@@ -411,14 +778,47 @@ def _valid_response() -> dict[str, object]:
         "focus_tickers": [
             {
                 "symbol": "NVDA",
-                "claim_type": "news_event",
                 "ai_stance": "buy",
-                "thesis": "需求與相對強弱均維持正向。",
-                "risk": "估值與波動仍偏高。",
-                "source_ids": ["news-nvda"],
+                "analyst_views": [
+                    {
+                        "role": "technical",
+                        "status": "supported",
+                        "view": "二十日相對強弱維持正向。",
+                        "evidence_refs": ["technical:NVDA:return_20d"],
+                        "source_ids": ["market-nvda"],
+                    },
+                    {
+                        "role": "news_event",
+                        "status": "supported",
+                        "view": "公司事件主體已確認。",
+                        "evidence_refs": ["source:news-nvda"],
+                        "source_ids": ["news-nvda"],
+                    },
+                ],
+                "bull_case": {
+                    "role": "bull",
+                    "status": "supported",
+                    "view": "趨勢與公司事件同時提供正向支持。",
+                    "evidence_refs": ["technical:NVDA:return_20d", "source:news-nvda"],
+                    "source_ids": ["market-nvda", "news-nvda"],
+                },
+                "bear_case": {
+                    "role": "bear",
+                    "status": "supported",
+                    "view": "短期波動仍可能削弱趨勢延續性。",
+                    "evidence_refs": ["technical:NVDA:return_20d"],
+                    "source_ids": ["market-nvda"],
+                },
+                "risk_chair": {
+                    "ai_stance": "buy",
+                    "quant_alignment": "aligned",
+                    "conclusion": "證據支持偏多，但需持續確認趨勢。",
+                    "unresolved_unknown": "事件影響幅度仍待後續數據確認。",
+                    "evidence_refs": ["technical:NVDA:return_20d", "source:news-nvda"],
+                    "source_ids": ["market-nvda", "news-nvda"],
+                },
             }
         ],
-        "quant_ai_disagreements": [],
         "catalysts": [],
         "risk_summary": [
             {
@@ -428,6 +828,43 @@ def _valid_response() -> dict[str, object]:
                 "source_ids": ["market-spy"],
             }
         ],
+    }
+
+
+def _evidence_index() -> dict[str, dict[str, object]]:
+    return {
+        "macro:VIXCLS:level": {
+            "symbol": None,
+            "roles": ["macro", "risk_chair"],
+            "source_ids": ["market-spy"],
+            "observation_only": False,
+            "value": 16.0,
+            "comparator": "20 threshold",
+        },
+        "technical:SPY:return_20d": {
+            "symbol": "SPY",
+            "roles": ["technical", "macro", "risk_chair"],
+            "source_ids": ["market-spy"],
+            "observation_only": False,
+            "value": 2.0,
+            "comparator": "zero return",
+        },
+        "technical:NVDA:return_20d": {
+            "symbol": "NVDA",
+            "roles": ["technical", "bull", "bear", "risk_chair"],
+            "source_ids": ["market-nvda"],
+            "observation_only": False,
+            "value": 5.0,
+            "comparator": "zero return",
+        },
+        "source:news-nvda": {
+            "symbol": "NVDA",
+            "roles": ["news_event", "bull", "bear", "risk_chair"],
+            "source_ids": ["news-nvda"],
+            "observation_only": False,
+            "value": "公司事件",
+            "comparator": None,
+        },
     }
 
 

@@ -12,7 +12,7 @@ explicit live opt-in
   -> normalize and persist non-sensitive research data in SQLite
   -> compute market regime, technical metrics, aligned fundamentals, and quant scores
   -> build prompt-local evidence refs from the existing payload and source catalog
-  -> run one compact Groq investment committee with strict JSON Schema
+  -> run one compact Groq investment committee with strict-shape JSON Schema
   -> validate source ids, evidence roles, freshness, coverage, and privacy
   -> render redacted JSON/HTML diagnostics
   -> send self-contained Chinese watchlist email
@@ -33,7 +33,7 @@ position sizing, portfolio allocation, broker integration, or autonomous rebalan
 Offline fixture tests require no external APIs. Live reports use only explicitly enabled,
 configurable free-tier or official sources. Per-provider request/credit budgets prevent runaway
 usage. Groq, Gemini, and Ollama remain configurable, while the scheduled evidence-first report
-uses Groq `openai/gpt-oss-120b` with one strict-schema request per run.
+uses Groq `openai/gpt-oss-120b` with one strict-shape JSON request per run.
 
 OpenAI paid API services are not part of this project.
 
@@ -53,6 +53,8 @@ eligible for their role. The Risk Chair produces the final AI second opinion but
 deterministic score or stance. The schema caps focus analysis at three tickers; the free-tier
 prompt currently selects one to keep the complete response inside Groq's TPM limit. Python derives
 source ids from evidence refs and derives Quant/AI alignment from immutable quant and AI stances.
+The live provider schema enforces the object shape and length limits, while Python validates and
+repairs repairable enum drift before the final source-eligibility gate.
 
 ## Live provider routing
 

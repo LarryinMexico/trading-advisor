@@ -226,6 +226,7 @@ def build_investment_schema(
     focus_symbols: list[str] | None = None,
     evidence_refs: list[str] | None = None,
     source_ids: list[str] | None = None,
+    relax_model_constraints: bool = False,
 ) -> dict[str, object]:
     schema = deepcopy(INVESTMENT_SYNTHESIS_SCHEMA)
     properties = schema.get("properties")
@@ -246,9 +247,11 @@ def build_investment_schema(
     causality["enum"] = (
         ["confirmed", "likely", "unknown"] if allow_confirmed else ["likely", "unknown"]
     )
-    if focus_symbols:
+    if relax_model_constraints:
+        _relax_repairable_model_constraints(schema)
+    if focus_symbols and not relax_model_constraints:
         _restrict_focus_schema(properties, symbols=focus_symbols)
-    if evidence_refs:
+    if evidence_refs and not relax_model_constraints:
         defs = schema.get("$defs")
         if not isinstance(defs, dict):
             raise RuntimeError("investment synthesis schema definitions are invalid")
@@ -257,7 +260,7 @@ def build_investment_schema(
         if not isinstance(items, dict):
             raise RuntimeError("investment synthesis evidence definition is invalid")
         items["enum"] = evidence_refs
-    if source_ids:
+    if source_ids and not relax_model_constraints:
         defs = schema.get("$defs")
         if not isinstance(defs, dict):
             raise RuntimeError("investment synthesis schema definitions are invalid")
@@ -266,6 +269,67 @@ def build_investment_schema(
             raise RuntimeError("investment synthesis source definition is invalid")
         definition["enum"] = source_ids
     return schema
+
+
+def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
+    properties = schema.get("properties")
+    defs = schema.get("$defs")
+    if not isinstance(properties, dict) or not isinstance(defs, dict):
+        raise RuntimeError("investment synthesis schema is invalid")
+    market_view = _schema_properties(properties["market_view"])
+    _relax_string_enum(market_view["regime"], max_length=16)
+    market_driver = _schema_properties(_schema_items(properties["market_drivers"]))
+    _relax_string_enum(market_driver["claim_type"], max_length=24)
+    _relax_string_enum(market_driver["causality"], max_length=24)
+    watchlist_view = _schema_properties(properties["watchlist_view"])
+    _relax_string_enum(watchlist_view["claim_type"], max_length=24)
+    _relax_string_enum(watchlist_view["risk_level"], max_length=24)
+    focus_ticker = _schema_properties(_schema_items(properties["focus_tickers"]))
+    _relax_string_enum(focus_ticker["symbol"], max_length=12)
+    _relax_string_enum(focus_ticker["ai_stance"], max_length=12)
+    role_view = _schema_properties(defs["role_view"])
+    _relax_string_enum(role_view["role"], max_length=24)
+    _relax_string_enum(role_view["status"], max_length=24)
+    catalyst = _schema_properties(_schema_items(properties["catalysts"]))
+    _relax_string_enum(catalyst["claim_type"], max_length=24)
+    risk = _schema_properties(_schema_items(properties["risk_summary"]))
+    _relax_string_enum(risk["claim_type"], max_length=24)
+    _relax_string_enum(risk["severity"], max_length=24)
+    source_id = defs.get("source_id")
+    if not isinstance(source_id, dict):
+        raise RuntimeError("investment synthesis source_id schema is invalid")
+    source_id.pop("enum", None)
+    evidence_refs = defs.get("evidence_refs")
+    evidence_items = evidence_refs.get("items") if isinstance(evidence_refs, dict) else None
+    if not isinstance(evidence_items, dict):
+        raise RuntimeError("investment synthesis evidence_refs schema is invalid")
+    evidence_items.pop("enum", None)
+    source_ids = defs.get("source_ids")
+    if not isinstance(source_ids, dict):
+        raise RuntimeError("investment synthesis source_ids schema is invalid")
+    source_ids["minItems"] = 0
+
+
+def _schema_properties(schema: object) -> dict[str, object]:
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        raise RuntimeError("investment synthesis nested schema properties are invalid")
+    return properties
+
+
+def _schema_items(schema: object) -> dict[str, object]:
+    items = schema.get("items") if isinstance(schema, dict) else None
+    if not isinstance(items, dict):
+        raise RuntimeError("investment synthesis nested schema items are invalid")
+    return items
+
+
+def _relax_string_enum(schema: object, *, max_length: int) -> None:
+    if not isinstance(schema, dict):
+        raise RuntimeError("investment synthesis enum schema is invalid")
+    schema.pop("enum", None)
+    schema["type"] = "string"
+    schema["maxLength"] = max_length
 
 
 def _restrict_focus_schema(
@@ -592,6 +656,7 @@ def add_investment_synthesis_to_payload(
                 focus_symbols=focus_symbols,
                 evidence_refs=list(evidence_index),
                 source_ids=evidence_source_ids,
+                relax_model_constraints=True,
             ),
         )
         synthesis = parse_investment_synthesis(
@@ -642,15 +707,18 @@ def parse_investment_synthesis(
     required = set(INVESTMENT_SYNTHESIS_SCHEMA["required"])
     if set(payload) != required:
         raise ValueError("investment synthesis fields do not match the required schema")
+    if repair_invalid_analyst_views:
+        _strip_model_supplied_derived_fields(payload)
     _derive_source_ids(payload, evidence_index=evidence_index or {})
-    _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
     if repair_invalid_analyst_views:
         _repair_invalid_model_sections(
             payload,
             source_catalog=source_catalog,
             evidence_index=evidence_index or {},
             confirmed_source_ids=confirmed_source_ids or set(),
+            valid_symbols=valid_symbols,
         )
+    _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
     assert_no_prohibited_content(json.dumps(payload, ensure_ascii=False))
     _validate_narrative(
         payload["market_view"],
@@ -687,75 +755,294 @@ def _repair_invalid_model_sections(
     source_catalog: list[dict[str, object]] | None,
     evidence_index: dict[str, dict[str, object]],
     confirmed_source_ids: set[str],
+    valid_symbols: set[str],
 ) -> None:
     sources = {
         str(source.get("id")): source
         for source in source_catalog or []
         if isinstance(source.get("id"), str)
     }
+    _repair_schema_scalar_values(payload)
+    _repair_watchlist_view(payload, sources=sources)
     focus = payload.get("focus_tickers")
     if not isinstance(focus, list):
-        return
+        payload["focus_tickers"] = []
+        focus = []
+    repaired_focus = []
     for item in focus:
         if not isinstance(item, dict):
             continue
         symbol = str(item.get("symbol", "")).upper()
-        views = item.get("analyst_views")
-        if not isinstance(views, list):
+        if symbol not in valid_symbols:
             continue
-        for view in views:
-            if not isinstance(view, dict) or view.get("status") != "supported":
-                continue
-            role = str(view.get("role", ""))
-            if role not in ANALYST_ROLES:
-                continue
-            try:
-                _validate_role_view(
-                    view,
-                    expected_role=role,
-                    symbol=symbol,
-                    evidence_index=evidence_index,
-                )
-                if sources:
-                    _validate_claim_entry(
-                        {**view, "claim_type": role},
-                        sources=sources,
-                        allowed={role},
-                        symbols={symbol},
-                    )
-                if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
-                    raise ValueError("unsupported metric language")
-            except (AssertionError, KeyError, TypeError, ValueError):
-                _mark_role_insufficient(view)
-        for field in ("bull_case", "bear_case"):
+        item["symbol"] = symbol
+        if item.get("ai_stance") not in STANCE_ENUM:
+            item["ai_stance"] = "watch"
+        item["analyst_views"] = _repair_analyst_views(
+            item.get("analyst_views"),
+            symbol=symbol,
+            sources=sources,
+            evidence_index=evidence_index,
+        )
+        for field, role in (("bull_case", "bull"), ("bear_case", "bear")):
             view = item.get(field)
-            if not isinstance(view, dict) or view.get("status") != "supported":
+            if not isinstance(view, dict):
+                item[field] = _insufficient_role_view(role)
                 continue
-            role = "bull" if field == "bull_case" else "bear"
-            try:
-                _validate_role_view(
-                    view,
-                    expected_role=role,
-                    symbol=symbol,
-                    evidence_index=evidence_index,
-                )
-                if sources:
-                    _validate_claim_entry(
-                        {**view, "claim_type": "mixed"},
-                        sources=sources,
-                        allowed={"mixed"},
-                        symbols={symbol},
-                    )
-                if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
-                    raise ValueError("unsupported metric language")
-            except (AssertionError, KeyError, TypeError, ValueError):
-                _mark_role_insufficient(view)
-    _repair_market_drivers(payload, sources=sources, confirmed_source_ids=confirmed_source_ids)
+            _repair_role_view(
+                view,
+                expected_role=role,
+                symbol=symbol,
+                sources=sources,
+                evidence_index=evidence_index,
+                claim_type="mixed",
+            )
+        if not _risk_chair_is_valid(
+            item.get("risk_chair"),
+            symbol=symbol,
+            sources=sources,
+            evidence_index=evidence_index,
+        ):
+            continue
+        repaired_focus.append(item)
+    payload["focus_tickers"] = repaired_focus
+    _repair_market_drivers(
+        payload,
+        sources=sources,
+        evidence_index=evidence_index,
+        confirmed_source_ids=confirmed_source_ids,
+    )
     _drop_invalid_catalysts(payload, sources=sources, evidence_index=evidence_index)
     _drop_invalid_risks(payload, sources=sources)
 
 
-def _mark_role_insufficient(view: dict[str, object]) -> None:
+def _strip_model_supplied_derived_fields(value: object) -> None:
+    if isinstance(value, dict):
+        if "evidence_refs" in value:
+            value.pop("source_ids", None)
+        if "conclusion" in value and "unresolved_unknown" in value:
+            value.pop("ai_stance", None)
+            value.pop("quant_alignment", None)
+        for child in value.values():
+            _strip_model_supplied_derived_fields(child)
+    elif isinstance(value, list):
+        for child in value:
+            _strip_model_supplied_derived_fields(child)
+
+
+def _repair_schema_scalar_values(payload: dict[str, Any]) -> None:
+    market_view = payload.get("market_view")
+    if isinstance(market_view, dict) and market_view.get("regime") not in {
+        "risk-on",
+        "neutral",
+        "risk-off",
+    }:
+        market_view["regime"] = "neutral"
+    drivers = payload.get("market_drivers")
+    if isinstance(drivers, list):
+        for driver in drivers:
+            if not isinstance(driver, dict):
+                continue
+            if driver.get("causality") not in {"confirmed", "likely", "unknown"}:
+                driver["causality"] = "unknown"
+            normalized = _normalize_driver_claim_type(driver.get("claim_type"))
+            if normalized:
+                driver["claim_type"] = normalized
+    catalysts = payload.get("catalysts")
+    if isinstance(catalysts, list):
+        for catalyst in catalysts:
+            if isinstance(catalyst, dict):
+                catalyst["claim_type"] = "event"
+    risks = payload.get("risk_summary")
+    if isinstance(risks, list):
+        for risk in risks:
+            if not isinstance(risk, dict):
+                continue
+            risk["claim_type"] = "risk"
+            if risk.get("severity") not in {"low", "medium", "high"}:
+                risk["severity"] = "medium"
+
+
+def _repair_watchlist_view(
+    payload: dict[str, Any],
+    *,
+    sources: dict[str, dict[str, object]],
+) -> None:
+    view = payload.get("watchlist_view")
+    if not isinstance(view, dict):
+        view = {}
+        payload["watchlist_view"] = view
+    view["claim_type"] = "risk"
+    if view.get("risk_level") not in {"low", "medium", "high"}:
+        view["risk_level"] = "medium"
+    try:
+        _validate_narrative(view, fields=("summary",))
+    except (AssertionError, KeyError, TypeError, ValueError):
+        view["summary"] = "觀察清單風險證據有限，暫以中性風險處理。"
+    if not sources:
+        return
+    try:
+        _validate_claim_entry(view, sources=sources, allowed={"risk"})
+    except (AssertionError, KeyError, TypeError, ValueError):
+        source_ids = _fallback_claim_source_ids(sources, claim_type="risk")
+        if source_ids:
+            view["source_ids"] = source_ids
+            view["summary"] = "觀察清單風險證據有限，暫以中性風險處理。"
+
+
+def _repair_analyst_views(
+    views: object,
+    *,
+    symbol: str,
+    sources: dict[str, dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+) -> list[dict[str, object]]:
+    if not isinstance(views, list):
+        return []
+    repaired = []
+    seen_roles: set[str] = set()
+    for view in views:
+        if not isinstance(view, dict):
+            continue
+        role = _normalize_role(view.get("role"))
+        if role not in ANALYST_ROLES or role in seen_roles:
+            continue
+        view["role"] = role
+        _repair_role_view(
+            view,
+            expected_role=role,
+            symbol=symbol,
+            sources=sources,
+            evidence_index=evidence_index,
+            claim_type=role,
+        )
+        repaired.append(view)
+        seen_roles.add(role)
+    return repaired[:3]
+
+
+def _repair_role_view(
+    view: dict[str, object],
+    *,
+    expected_role: str,
+    symbol: str,
+    sources: dict[str, dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+    claim_type: str,
+) -> None:
+    if view.get("status") not in {"supported", "insufficient_evidence"}:
+        _mark_role_insufficient(view, expected_role=expected_role)
+        return
+    try:
+        _validate_role_view(
+            view,
+            expected_role=expected_role,
+            symbol=symbol,
+            evidence_index=evidence_index,
+        )
+        if view.get("status") != "supported":
+            return
+        if sources:
+            _validate_claim_entry(
+                {**view, "claim_type": claim_type},
+                sources=sources,
+                allowed={claim_type},
+                symbols={symbol},
+            )
+        if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
+            raise ValueError("unsupported metric language")
+    except (AssertionError, KeyError, TypeError, ValueError):
+        _mark_role_insufficient(view, expected_role=expected_role)
+
+
+def _risk_chair_is_valid(
+    chair: object,
+    *,
+    symbol: str,
+    sources: dict[str, dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+) -> bool:
+    if not isinstance(chair, dict):
+        return False
+    try:
+        _validate_narrative(chair, fields=("conclusion",))
+        unresolved = chair.get("unresolved_unknown")
+        if not isinstance(unresolved, str):
+            raise ValueError("risk chair unresolved unknown is invalid")
+        if unresolved.strip():
+            _validate_narrative(chair, fields=("unresolved_unknown",))
+        _validate_role_evidence(
+            chair,
+            role="risk_chair",
+            symbol=symbol,
+            evidence_index=evidence_index,
+        )
+        if sources:
+            _validate_claim_entry(
+                {"claim_type": "risk_chair", "source_ids": chair.get("source_ids")},
+                sources=sources,
+                allowed={"risk_chair"},
+                symbols={symbol},
+            )
+    except (AssertionError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _normalize_role(value: object) -> str:
+    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return {
+        "news": "news_event",
+        "event": "news_event",
+        "news_analyst": "news_event",
+        "event_analyst": "news_event",
+        "technical_analysis": "technical",
+        "technicals": "technical",
+        "fundamentals": "fundamental",
+    }.get(normalized, normalized)
+
+
+def _normalize_driver_claim_type(value: object) -> str | None:
+    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    normalized = {
+        "news": "news_event",
+        "event": "news_event",
+        "market_event": "news_event",
+    }.get(normalized, normalized)
+    return normalized if normalized in {"market", "macro", "policy", "news_event"} else None
+
+
+def _fallback_claim_source_ids(
+    sources: dict[str, dict[str, object]],
+    *,
+    claim_type: str,
+) -> list[str]:
+    for source_id in sources:
+        try:
+            _validate_claim_entry(
+                {"claim_type": claim_type, "source_ids": [source_id]},
+                sources=sources,
+                allowed={claim_type},
+            )
+        except (AssertionError, KeyError, TypeError, ValueError):
+            continue
+        return [source_id]
+    return []
+
+
+def _insufficient_role_view(role: str) -> dict[str, object]:
+    return {
+        "role": role,
+        "status": "insufficient_evidence",
+        "view": "證據不足，暫不形成此角色判斷。",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+
+
+def _mark_role_insufficient(view: dict[str, object], *, expected_role: str | None = None) -> None:
+    if expected_role is not None:
+        view["role"] = expected_role
     view["status"] = "insufficient_evidence"
     view["view"] = "證據不足，暫不形成此角色判斷。"
     view["evidence_refs"] = []
@@ -766,6 +1053,7 @@ def _repair_market_drivers(
     payload: dict[str, Any],
     *,
     sources: dict[str, dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
     confirmed_source_ids: set[str],
 ) -> None:
     drivers = payload.get("market_drivers")
@@ -777,6 +1065,7 @@ def _repair_market_drivers(
             continue
         try:
             _validate_narrative(driver, fields=("claim",))
+            _validate_evidence_refs(driver, evidence_index=evidence_index)
             if sources:
                 _validate_claim_entry(
                     driver,
@@ -810,6 +1099,7 @@ def _drop_invalid_catalysts(
             continue
         try:
             _validate_narrative(catalyst, fields=("title",))
+            _validate_evidence_refs(catalyst, evidence_index=evidence_index)
             raw_symbols = catalyst.get("symbols")
             symbols = (
                 {str(symbol).upper() for symbol in raw_symbols}

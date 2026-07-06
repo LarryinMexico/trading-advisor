@@ -299,7 +299,7 @@ def test_investment_schema_restricts_focus_to_packet_evidence() -> None:
     assert "source_ids" not in schema["$defs"]["role_view"]["properties"]
 
 
-def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) -> None:
+def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     def fake_request(provider, *, prompt, model, json_schema):
@@ -385,7 +385,15 @@ def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) ->
         model="openai/gpt-oss-120b",
     )
 
-    assert _causality_enum(captured["schema"]) == ["likely", "unknown"]
+    schema = captured["schema"]
+    assert "enum" not in _causality_schema(schema)
+    catalyst_claim = schema["properties"]["catalysts"]["items"]["properties"]["claim_type"]
+    focus_symbol = schema["properties"]["focus_tickers"]["items"]["properties"]["symbol"]
+    assert "enum" not in catalyst_claim
+    assert "enum" not in focus_symbol
+    assert "enum" not in schema["$defs"]["evidence_refs"]["items"]
+    assert "enum" not in schema["$defs"]["source_id"]
+    assert schema["$defs"]["source_ids"]["minItems"] == 0
     assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
 
 
@@ -741,6 +749,102 @@ def test_live_synthesis_downgrades_unconfirmed_market_driver_without_fallback(
     synthesis = payload["investment_synthesis"]
     assert synthesis["provider"]["fallback_reason"] is None
     assert synthesis["market_drivers"][0]["causality"] == "likely"
+
+
+def test_live_synthesis_drops_bad_catalyst_claim_type_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["catalysts"] = [
+        {
+            "date": "2026-07-01",
+            "claim_type": "news_event",
+            "title": "已發生事件不應作為催化劑。",
+            "symbols": ["NVDA"],
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
+        }
+    ]
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["catalysts"] == []
+
+
+def test_live_synthesis_removes_invalid_role_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["analyst_views"].append(
+        {
+            "role": "news",
+            "status": "supported",
+            "view": "公司消息仍需確認。",
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
+        }
+    )
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    roles = [view["role"] for view in synthesis["focus_tickers"][0]["analyst_views"]]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert roles == ["technical", "news_event"]
+
+
+def test_live_synthesis_drops_invalid_focus_symbol_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["symbol"] = "TSLA"
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["focus_tickers"] == []
 
 
 def test_investment_prompt_stays_within_budget_for_full_watchlist() -> None:
@@ -1222,6 +1326,67 @@ def _evidence_index() -> dict[str, dict[str, object]]:
     }
 
 
+def _live_payload() -> dict[str, object]:
+    return {
+        "report_type": "daily",
+        "report_date": "2026-07-02",
+        "market_overview": {
+            "regime": "risk-on",
+            "macro": {
+                "VIXCLS": {
+                    "value": 16.0,
+                    "change": -0.2,
+                    "source_id": "market-spy",
+                }
+            },
+        },
+        "tickers": [
+            {
+                "symbol": "SPY",
+                "stance": "watch",
+                "score": 0,
+                "confidence": 0.8,
+                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
+                "source_ids": ["market-spy"],
+            },
+            {
+                "symbol": "NVDA",
+                "stance": "buy",
+                "score": 50,
+                "confidence": 0.8,
+                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
+                "source_ids": ["market-nvda", "news-nvda"],
+            },
+        ],
+        "source_catalog": [
+            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
+            {
+                "id": "news-nvda",
+                "source_type": "news",
+                "symbols": ["NVDA"],
+                "subject_status": "confirmed",
+                "subject_symbol": "NVDA",
+                "observation_only": False,
+            },
+        ],
+    }
+
+
+def _provider_config() -> ProviderConfig:
+    return ProviderConfig(
+        live_api_enabled=True,
+        default_llm_provider="groq",
+        providers={
+            "groq": ProviderDefinition(
+                name="groq",
+                api_key_env="GROQ_API_KEY",
+                max_requests_per_run=1,
+            )
+        },
+    )
+
+
 def _large_market_metrics() -> dict[str, object]:
     return {
         "close": 100.0,
@@ -1240,4 +1405,8 @@ def _large_market_metrics() -> dict[str, object]:
 
 
 def _causality_enum(schema: dict[str, object]) -> list[str]:
-    return schema["properties"]["market_drivers"]["items"]["properties"]["causality"]["enum"]
+    return _causality_schema(schema)["enum"]
+
+
+def _causality_schema(schema: dict[str, object]) -> dict[str, object]:
+    return schema["properties"]["market_drivers"]["items"]["properties"]["causality"]

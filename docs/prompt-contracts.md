@@ -69,7 +69,7 @@ All synthesis text must pass the same project guardrails as report rows:
 
 ## Evidence-first synthesis contract
 
-Live daily/weekly reports use Groq strict JSON Schema. The response contains exactly:
+Live daily/weekly reports use a Groq strict-shape JSON Schema. The response contains exactly:
 
 - `market_view`: regime plus separate Macro, Quant/Technical, and Risk Chair views
 - `market_drivers`: at most two cited claims with `confirmed`, `likely`, or `unknown`
@@ -105,8 +105,9 @@ evidence. Valuation, dividend, and growth adjectives require numeric fundamental
 comparator.
 
 The compact source packet exposes this eligibility as `causal=true`. When no visible source has
-that flag, the request schema removes `confirmed` from the allowed causality values and the model
-must use `likely` or `unknown`. The parser retains the same rule as a second validation layer.
+that flag, the prompt forbids `confirmed`, and the live parser downgrades unsupported
+`confirmed` claims before the final validator. The non-repair parser retains the same rule as a
+strict validation layer.
 
 The model cannot modify prices, financial values, deterministic quant scores, quant stances,
 signal quality, or evidence attribution. Within one request it returns concise role conclusions,

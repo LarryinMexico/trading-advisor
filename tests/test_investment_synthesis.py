@@ -178,6 +178,9 @@ def test_investment_prompt_is_compact_and_research_only() -> None:
     assert "只選 1 檔" in prompt
     assert "same symbol" in prompt
     assert "bull_case.role=bull" in prompt
+    assert "requires macro:VIXCLS:change" in prompt
+    assert "Any 2Y/10Y/curve up/down wording requires that series change ref" in prompt
+    assert "Relative strength means 20-day return spread" in prompt
     assert "portfolio_view" not in prompt
     assert INVESTMENT_SYNTHESIS_SCHEMA["additionalProperties"] is False
     assert INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["maxItems"] == 3
@@ -1149,6 +1152,47 @@ def test_vix_direction_requires_direction_evidence() -> None:
     response["market_view"]["evidence_refs"] = ["macro:VIXCLS:level"]
 
     with pytest.raises(ValueError, match="VIX direction requires change evidence"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_risk_chair_vix_direction_requires_direction_evidence() -> None:
+    response = _valid_response()
+    response["market_view"]["risk_chair_view"] = "VIX 雖低於二十但正在上升。"
+    response["market_view"]["evidence_refs"] = ["macro:VIXCLS:level"]
+
+    with pytest.raises(ValueError, match="VIX direction requires change evidence"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_yield_direction_requires_change_evidence() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "十年期殖利率上升，市場仍需觀察。"
+    response["market_view"]["evidence_refs"] = ["macro:VIXCLS:level"]
+
+    with pytest.raises(ValueError, match="yield direction requires change evidence"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_relative_strength_language_rejects_ratio_wording() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["analyst_views"][0]["view"] = "相對強弱低於1，短線偏弱。"
+
+    with pytest.raises(ValueError, match="relative strength is a return spread"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "market-nvda", "news-nvda"},

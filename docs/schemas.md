@@ -142,6 +142,12 @@ Each ticker row must include:
 - `fundamental_is_stale` and field-level fundamental provenance
 - `trigger_condition` and `invalidation_condition`
 
+Daily email rendering separates report generation time from market and macro data as-of dates.
+Ticker trigger and invalidation fields are rendered only as research observation conditions and
+must not be described as order placement, position sizing, or allocation instructions. Daily-bar
+emails must disclose that they do not include premarket quotes unless a future intraday provider
+explicitly supplies that data.
+
 Each `evidence_sources` entry includes:
 
 - `source_id`

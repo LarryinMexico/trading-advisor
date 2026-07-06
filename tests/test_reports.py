@@ -57,8 +57,8 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
 def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     payload = {
         "report_type": "daily",
-        "report_date": "2026-06-08",
-        "generated_at": "2026-06-08T08:00:00+08:00",
+        "report_date": "2026-07-06",
+        "generated_at": "2026-07-06T17:36:57+08:00",
         "market_overview": {
             "regime": "risk-on",
             "score": 4.0,
@@ -73,10 +73,36 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
                 "sectors": 1,
             },
             "benchmarks": {
-                "SPY": {"return_1d_pct": 1.2, "latest_close": 610.0},
-                "QQQ": {"return_1d_pct": 1.8, "latest_close": 550.0},
-                "IWM": {"return_1d_pct": 0.4, "latest_close": 220.0},
-                "TLT": {"return_1d_pct": -0.5, "latest_close": 90.0},
+                "SPY": {
+                    "return_1d_pct": 1.2,
+                    "return_20d": 2.0,
+                    "latest_close": 610.0,
+                    "latest_date": "2026-07-02",
+                },
+                "QQQ": {
+                    "return_1d_pct": 1.8,
+                    "return_20d": -1.5,
+                    "latest_close": 550.0,
+                    "latest_date": "2026-07-02",
+                },
+                "IWM": {
+                    "return_1d_pct": 0.4,
+                    "latest_close": 220.0,
+                    "latest_date": "2026-07-02",
+                },
+                "TLT": {
+                    "return_1d_pct": -0.5,
+                    "latest_close": 90.0,
+                    "latest_date": "2026-07-02",
+                },
+            },
+            "macro": {
+                "VIXCLS": {
+                    "value": 16.0,
+                    "change": 0.2,
+                    "date": "2026-07-01",
+                    "source_id": "fred-vix",
+                }
             },
         },
         "tickers": [
@@ -86,7 +112,12 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
                 "tactical_stance": "buy",
                 "score": 36.0,
                 "confidence": 0.82,
-                "market_metrics": {"return_1d_pct": 2.1, "latest_close": 500.0},
+                "market_metrics": {
+                    "return_1d_pct": 2.1,
+                    "return_20d": 6.0,
+                    "latest_close": 500.0,
+                    "latest_date": "2026-07-02",
+                },
                 "trigger_condition": "站穩 20 日均線。",
                 "invalidation_condition": "跌破 50 日均線。",
                 "source_ids": ["market-msft"],
@@ -189,8 +220,15 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     html = render_email_summary(payload)
 
     assert "市場環境" in html
-    assert "昨夜漲跌與市場驅動" in html
+    assert "報告生成 2026-07-06T17:36:57+08:00" in html
+    assert "行情截至 2026-07-02" in html
+    assert "宏觀截至 2026-07-01" in html
+    assert "上一交易日收盤資料" in html
+    assert "不含盤前報價" in html
+    assert "上一交易日與市場驅動" in html
+    assert "昨夜" not in html
     assert "觀察清單總覽" in html
+    assert "風險偏好不均" in html
     assert "持股損益" not in html
     assert "總成本" not in html
     assert "市場投資委員會" in html
@@ -207,6 +245,11 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "角色支撐 4/6" in html
     assert "AI 證據偏弱" not in html
     assert "重點標的委員會" in html
+    assert "關鍵分歧與觀察條件" in html
+    assert "觀察條件" in html
+    assert "失效觀察" in html
+    assert "站穩 20 日均線" in html
+    assert "跌破 50 日均線" in html
     assert "完整觀察清單" in html
     assert "資料／訊號品質" in html
     assert "6 項中" in html
@@ -261,6 +304,13 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
 
     assert "角色支撐 1/6" in weak_html
     assert "AI 證據偏弱" in weak_html
+
+    payload["investment_synthesis"]["watchlist_view"]["summary"] = (
+        "觀察清單風險證據有限，暫以中性風險處理。"
+    )
+    limited_html = render_email_summary(payload)
+
+    assert "整體風險：中（證據有限）" in limited_html
 
 
 def test_email_uses_watchlist_quant_stance_without_holdings() -> None:

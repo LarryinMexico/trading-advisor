@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date, datetime
 from html import escape
 from urllib.parse import urlparse
 
@@ -31,12 +32,12 @@ def render_email_summary(payload: dict[str, object]) -> str:
         "<body>\n"
         '<main class="email-page">\n'
         f"<h1>{escape(title)}</h1>\n"
-        f'<p class="note">資料截至 {escape(str(payload.get("generated_at", report_date)))}；'
-        "內容為研究用途，不包含下單、部位大小或資產配置建議。</p>\n"
+        f"{_data_scope_note(payload, market, tickers)}\n"
         f"{_market_section(market, synthesis, sources)}"
         f"{_drivers_section(synthesis, sources)}"
         f"{_watchlist_view_section(synthesis, sources)}"
         f"{_focus_section(tickers, synthesis, sources)}"
+        f"{_key_observations_section(tickers, weekly=report_type == 'weekly')}"
         f"{_weekly_changes_section(tickers) if report_type == 'weekly' else ''}"
         f"{_watchlist_section(tickers, weekly=report_type == 'weekly')}"
         f"{_score_guide_section(weekly=report_type == 'weekly')}"
@@ -45,6 +46,28 @@ def render_email_summary(payload: dict[str, object]) -> str:
         "</main>\n"
         "</body>\n"
         "</html>\n"
+    )
+
+
+def _data_scope_note(
+    payload: dict[str, object],
+    market: dict[str, object],
+    tickers: list[dict[str, object]],
+) -> str:
+    generated_at = str(payload.get("generated_at", payload.get("report_date", "unknown-date")))
+    market_as_of = _latest_market_date(market, tickers)
+    macro_as_of = _latest_macro_date(market)
+    qualifiers = []
+    if market_as_of and _date_part(generated_at) and market_as_of < _date_part(generated_at):
+        qualifiers.append("上一交易日收盤資料")
+    qualifiers.append("不含盤前報價")
+    return (
+        '<p class="note">'
+        f"報告生成 {escape(generated_at)}；"
+        f"行情截至 {escape(market_as_of or '待確認')}；"
+        f"宏觀截至 {escape(macro_as_of or '待確認')}；"
+        f"{escape('，'.join(dict.fromkeys(qualifiers)))}；"
+        "內容為研究用途，不包含下單、部位大小或資產配置建議。</p>"
     )
 
 
@@ -128,11 +151,20 @@ def _market_section(
     )
     citations = _citation_links(view.get("source_ids"), sources)
     signal_summary = _regime_signal_summary(market)
+    component_detail = _regime_component_detail(market)
+    uneven_line = _uneven_risk_line(market)
     return (
         '<section class="panel"><h2>市場環境</h2>'
         f'<p><span class="regime regime-{escape(regime)}">{escape(regime.upper())}</span> '
         f"{signal_summary}；訊號一致性 {_percent(market.get('agreement'))}。</p>"
-        '<h3 class="committee-title">市場投資委員會</h3>'
+        + (f'<p class="muted">{escape(component_detail)}</p>' if component_detail else "")
+        + (f'<p class="muted">{escape(uneven_line)}</p>' if uneven_line else "")
+        + (
+            '<p class="muted">本段使用日線收盤與宏觀資料，不含盤前報價。</p>'
+            if regime != "unknown"
+            else ""
+        )
+        + '<h3 class="committee-title">市場投資委員會</h3>'
         f'<ul class="committee-list">{committee_lines or "<li>市場觀點資料不足。</li>"}</ul>'
         f"{citations}"
         + (f'<table class="market-strip"><tr>{"".join(cells)}</tr></table>' if cells else "")
@@ -148,7 +180,7 @@ def _drivers_section(
 ) -> str:
     drivers = [item for item in synthesis.get("market_drivers", []) if isinstance(item, dict)][:3]
     if not drivers:
-        content = "<p>無法確認昨夜漲跌原因。</p>"
+        content = "<p>無法確認上一交易日主要驅動。</p>"
     else:
         lines = []
         labels = {"confirmed": "已確認", "likely": "可能", "unknown": "無法確認"}
@@ -159,7 +191,7 @@ def _drivers_section(
                 f"{_citation_links(item.get('source_ids'), sources)}</li>"
             )
         content = f"<ol>{''.join(lines)}</ol>"
-    return f'<section class="panel"><h2>昨夜漲跌與市場驅動</h2>{content}</section>'
+    return f'<section class="panel"><h2>上一交易日與市場驅動</h2>{content}</section>'
 
 
 def _watchlist_view_section(
@@ -174,11 +206,14 @@ def _watchlist_view_section(
         )
     level_labels = {"low": "低", "medium": "中", "high": "高"}
     risk_level = level_labels.get(str(view.get("risk_level")), "待確認")
+    limited = _watchlist_view_is_evidence_limited(view, sources)
+    label = f"{risk_level}（證據有限）" if limited else risk_level
+    citations = "" if limited else _citation_links(view.get("source_ids"), sources)
     return (
         '<section class="panel"><h2>觀察清單總覽</h2>'
-        f"<p><strong>整體風險：{risk_level}</strong> "
+        f"<p><strong>整體風險：{label}</strong> "
         f"{escape(str(view.get('summary', '')))}"
-        f"{_citation_links(view.get('source_ids'), sources)}</p></section>"
+        f"{citations}</p></section>"
     )
 
 
@@ -273,7 +308,7 @@ def _role_is_supported(view: dict[str, object] | None) -> bool:
 def _score_guide_section(*, weekly: bool) -> str:
     labels = {
         "trend": "趨勢",
-        "relative_strength": "相對強弱",
+        "relative_strength": "20日相對報酬差",
         "momentum": "動能",
         "volume_volatility": "量價／波動",
         "events": "事件",
@@ -294,6 +329,50 @@ def _score_guide_section(*, weekly: bool) -> str:
         '<p class="muted">分數 ≥ 25 為 Buy，≤ -25 為 Sell，其餘為 Watch；'
         "資料覆蓋率低於 75% 強制 Watch。資料／訊號品質不是勝率或上漲機率。</p>"
         "</section>"
+    )
+
+
+def _key_observations_section(
+    tickers: list[dict[str, object]],
+    *,
+    weekly: bool,
+) -> str:
+    if weekly:
+        return ""
+    ranked = sorted(tickers, key=_observation_rank, reverse=True)
+    actionable = [
+        row
+        for row in ranked
+        if abs(_float(row.get("score"))) >= 25
+        or _has_tactical_strategic_divergence(row)
+        or _float(row.get("confidence")) >= 0.75
+    ][:5]
+    if len(actionable) < 3:
+        actionable = ranked[: min(3, len(ranked))]
+    if not actionable:
+        return (
+            '<section class="panel"><h2>關鍵分歧與觀察條件</h2>'
+            "<p>目前沒有足夠資料形成優先觀察條件。</p></section>"
+        )
+    rows = []
+    for row in actionable:
+        rows.append(
+            "<tr>"
+            f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
+            f"<td>{escape(_divergence_label(row))}</td>"
+            f'<td class="numeric">{_number(row.get("score"))}<br>'
+            f'<span class="muted">{_percent(row.get("confidence"))}</span></td>'
+            f"<td>{escape(str(row.get('trigger_condition') or '觀察條件不足。'))}</td>"
+            f"<td>{escape(str(row.get('invalidation_condition') or '失效觀察不足。'))}</td>"
+            "</tr>"
+        )
+    return (
+        '<section class="panel"><h2>關鍵分歧與觀察條件</h2>'
+        '<p class="muted">以下為研究用觀察條件，不含盤前報價，'
+        "不代表下單、部位大小或資產配置建議。</p>"
+        '<table class="digest-table"><thead><tr><th>標的</th><th>分歧</th>'
+        "<th>分數／品質</th><th>觀察條件</th><th>失效觀察</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></section>"
     )
 
 
@@ -465,6 +544,55 @@ def _regime_signal_summary(market: dict[str, object]) -> str:
     return f"{len(available)} 項中 {count} 項{direction}"
 
 
+def _regime_component_detail(market: dict[str, object]) -> str:
+    signals = market.get("signals")
+    if not isinstance(signals, dict):
+        return ""
+    labels = {
+        "trend": "趨勢",
+        "breadth": "廣度",
+        "credit": "信用",
+        "rates": "利率",
+        "volatility": "波動",
+        "sectors": "產業",
+    }
+    positive = [
+        labels.get(str(name), str(name))
+        for name, value in signals.items()
+        if isinstance(value, int | float) and value > 0
+    ]
+    pressure = [
+        labels.get(str(name), str(name))
+        for name, value in signals.items()
+        if isinstance(value, int | float) and value <= 0
+    ]
+    parts = []
+    if positive:
+        parts.append("偏多來源：" + "、".join(positive))
+    if pressure:
+        parts.append("中性／壓力來源：" + "、".join(pressure))
+    return "；".join(parts) + "。" if parts else ""
+
+
+def _uneven_risk_line(market: dict[str, object]) -> str:
+    if str(market.get("regime")) != "risk-on":
+        return ""
+    benchmarks = _dict(market.get("benchmarks"))
+    sectors = _dict(market.get("sectors"))
+    spy = _dict(benchmarks.get("SPY"))
+    qqq = _dict(benchmarks.get("QQQ"))
+    spy_20d = _metric(spy, "return_20d", "return_20d_pct")
+    qqq_20d = _metric(qqq, "return_20d", "return_20d_pct")
+    if isinstance(spy_20d, int | float) and isinstance(qqq_20d, int | float):
+        if float(qqq_20d) < float(spy_20d) - 1:
+            return "風險偏好不均：QQQ 20日報酬落後 SPY，成長／科技動能仍需確認。"
+    xlk = _dict(sectors.get("XLK"))
+    xlk_20d = _metric(xlk, "return_20d", "return_20d_pct")
+    if isinstance(xlk_20d, int | float) and float(xlk_20d) < 0:
+        return "風險偏好不均：XLK 20日報酬為負，科技動能偏弱。"
+    return ""
+
+
 def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
     key = "strategic_score_dimensions" if weekly else "score_dimensions"
     dimensions = row.get(key)
@@ -483,6 +611,94 @@ def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
         *(f"{name} {value:.1f}" for name, value in negative[:2]),
     ]
     return f'<br><span class="muted">{" / ".join(parts)}</span>' if parts else ""
+
+
+def _observation_rank(row: dict[str, object]) -> float:
+    score = abs(_float(row.get("score")))
+    quality = _float(row.get("confidence"))
+    metrics = _dict(row.get("market_metrics"))
+    return_20d = abs(_float(_metric(metrics, "return_20d", "return_20d_pct")))
+    divergence = 15.0 if _has_tactical_strategic_divergence(row) else 0.0
+    return score * (0.5 + quality) + return_20d + divergence
+
+
+def _has_tactical_strategic_divergence(row: dict[str, object]) -> bool:
+    tactical = _effective_quant_stance(row)
+    strategic = str(row.get("latest_weekly_stance") or "").strip()
+    return bool(strategic and strategic not in {"尚無週報", "new"} and strategic != tactical)
+
+
+def _divergence_label(row: dict[str, object]) -> str:
+    tactical = _effective_quant_stance(row)
+    strategic = str(row.get("latest_weekly_stance") or "").strip()
+    if strategic and strategic not in {"尚無週報", "new"}:
+        return f"Tactical {tactical} / Strategic {strategic}"
+    return f"Tactical {tactical}"
+
+
+def _float(value: object) -> float:
+    return float(value) if isinstance(value, int | float) else 0.0
+
+
+def _latest_market_date(
+    market: dict[str, object],
+    tickers: list[dict[str, object]],
+) -> str:
+    values: list[str] = []
+    benchmarks = _dict(market.get("benchmarks"))
+    sectors = _dict(market.get("sectors"))
+    for group in (benchmarks, sectors):
+        for metrics in group.values():
+            if isinstance(metrics, dict):
+                candidate = str(metrics.get("latest_date") or metrics.get("date") or "")
+                if _valid_date(candidate):
+                    values.append(candidate)
+    for row in tickers:
+        metrics = _dict(row.get("market_metrics"))
+        candidate = str(metrics.get("latest_date") or metrics.get("date") or "")
+        if _valid_date(candidate):
+            values.append(candidate)
+    return max(values) if values else ""
+
+
+def _latest_macro_date(market: dict[str, object]) -> str:
+    macro = _dict(market.get("macro"))
+    values = [
+        str(item.get("date"))
+        for item in macro.values()
+        if isinstance(item, dict) and _valid_date(str(item.get("date")))
+    ]
+    return max(values) if values else ""
+
+
+def _date_part(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value[:10] if _valid_date(value[:10]) else ""
+    return parsed.date().isoformat()
+
+
+def _valid_date(value: str) -> bool:
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _watchlist_view_is_evidence_limited(
+    view: dict[str, object],
+    sources: dict[str, dict[str, object]],
+) -> bool:
+    summary = str(view.get("summary", ""))
+    source_ids = view.get("source_ids")
+    if "證據有限" in summary:
+        return True
+    if not isinstance(source_ids, list) or not source_ids:
+        return True
+    cited = [sources.get(str(source_id)) for source_id in source_ids]
+    return not any(source for source in cited if source and source.get("source_type"))
 
 
 def _number(value: object) -> str:

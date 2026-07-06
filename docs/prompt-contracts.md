@@ -16,6 +16,9 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
   ticker evidence.
 - Evidence source score breakdown fields are diagnostic metadata; report prose must not treat
   them as prediction confidence or trading signals.
+- Report prose must separate report generation time from market-data and macro-data as-of dates.
+  Daily emails based on daily bars must identify close-based observations and must not imply
+  premarket or real-time coverage.
 - Repeated sources must not be presented as independent evidence. If duplicated data is present,
   only the best retained source should influence the ticker row.
 - RSS-derived news evidence must keep link/title/publication metadata and must not infer ticker
@@ -100,9 +103,11 @@ Eligibility is enforced after generation:
 
 Unverified statements are omitted or downgraded to observations. Only a source with
 `event_date >= report_date` may be called a catalyst. VIX level and direction are separate
-evidence refs; yield or curve changes cannot imply risk-on without supporting growth and inflation
-evidence. Valuation, dividend, and growth adjectives require numeric fundamental evidence and a
-comparator.
+evidence refs; VIX directional wording requires `macro:VIXCLS:change`, and yield or curve
+directional wording requires the matching change ref. Yield or curve changes cannot imply risk-on
+without supporting growth and inflation evidence. Relative strength is a 20-day return spread
+against the benchmark, not a ratio; SPY should use return or trend wording instead. Valuation,
+dividend, and growth adjectives require numeric fundamental evidence and a comparator.
 
 The compact source packet exposes this eligibility as `causal=true`. When no visible source has
 that flag, the prompt forbids `confirmed`, and the live parser downgrades unsupported

@@ -645,10 +645,11 @@ def parse_investment_synthesis(
     _derive_source_ids(payload, evidence_index=evidence_index or {})
     _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
     if repair_invalid_analyst_views:
-        _repair_invalid_analyst_views(
+        _repair_invalid_model_sections(
             payload,
             source_catalog=source_catalog,
             evidence_index=evidence_index or {},
+            confirmed_source_ids=confirmed_source_ids or set(),
         )
     assert_no_prohibited_content(json.dumps(payload, ensure_ascii=False))
     _validate_narrative(
@@ -680,11 +681,12 @@ def parse_investment_synthesis(
     return deepcopy(payload)
 
 
-def _repair_invalid_analyst_views(
+def _repair_invalid_model_sections(
     payload: dict[str, Any],
     *,
     source_catalog: list[dict[str, object]] | None,
     evidence_index: dict[str, dict[str, object]],
+    confirmed_source_ids: set[str],
 ) -> None:
     sources = {
         str(source.get("id")): source
@@ -729,8 +731,28 @@ def _repair_invalid_analyst_views(
             view = item.get(field)
             if not isinstance(view, dict) or view.get("status") != "supported":
                 continue
-            if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
+            role = "bull" if field == "bull_case" else "bear"
+            try:
+                _validate_role_view(
+                    view,
+                    expected_role=role,
+                    symbol=symbol,
+                    evidence_index=evidence_index,
+                )
+                if sources:
+                    _validate_claim_entry(
+                        {**view, "claim_type": "mixed"},
+                        sources=sources,
+                        allowed={"mixed"},
+                        symbols={symbol},
+                    )
+                if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
+                    raise ValueError("unsupported metric language")
+            except (AssertionError, KeyError, TypeError, ValueError):
                 _mark_role_insufficient(view)
+    _repair_market_drivers(payload, sources=sources, confirmed_source_ids=confirmed_source_ids)
+    _drop_invalid_catalysts(payload, sources=sources, evidence_index=evidence_index)
+    _drop_invalid_risks(payload, sources=sources)
 
 
 def _mark_role_insufficient(view: dict[str, object]) -> None:
@@ -738,6 +760,93 @@ def _mark_role_insufficient(view: dict[str, object]) -> None:
     view["view"] = "證據不足，暫不形成此角色判斷。"
     view["evidence_refs"] = []
     view["source_ids"] = []
+
+
+def _repair_market_drivers(
+    payload: dict[str, Any],
+    *,
+    sources: dict[str, dict[str, object]],
+    confirmed_source_ids: set[str],
+) -> None:
+    drivers = payload.get("market_drivers")
+    if not isinstance(drivers, list):
+        return
+    kept = []
+    for driver in drivers:
+        if not isinstance(driver, dict):
+            continue
+        try:
+            _validate_narrative(driver, fields=("claim",))
+            if sources:
+                _validate_claim_entry(
+                    driver,
+                    sources=sources,
+                    allowed={"market", "macro", "policy", "news_event"},
+                )
+            if driver.get("causality") == "confirmed":
+                source_ids = driver.get("source_ids")
+                if not isinstance(source_ids, list) or not set(source_ids).intersection(
+                    confirmed_source_ids
+                ):
+                    driver["causality"] = "likely"
+        except (AssertionError, KeyError, TypeError, ValueError):
+            continue
+        kept.append(driver)
+    payload["market_drivers"] = kept
+
+
+def _drop_invalid_catalysts(
+    payload: dict[str, Any],
+    *,
+    sources: dict[str, dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    catalysts = payload.get("catalysts")
+    if not isinstance(catalysts, list):
+        return
+    kept = []
+    for catalyst in catalysts:
+        if not isinstance(catalyst, dict):
+            continue
+        try:
+            _validate_narrative(catalyst, fields=("title",))
+            raw_symbols = catalyst.get("symbols")
+            symbols = (
+                {str(symbol).upper() for symbol in raw_symbols}
+                if isinstance(raw_symbols, list)
+                else None
+            )
+            if sources:
+                _validate_claim_entry(catalyst, sources=sources, allowed={"event"}, symbols=symbols)
+            refs = [evidence_index.get(str(ref), {}) for ref in catalyst.get("evidence_refs", [])]
+            if not any(ref.get("future_event") is True for ref in refs):
+                raise ValueError("catalyst requires a future event source")
+        except (AssertionError, KeyError, TypeError, ValueError):
+            continue
+        kept.append(catalyst)
+    payload["catalysts"] = kept
+
+
+def _drop_invalid_risks(
+    payload: dict[str, Any],
+    *,
+    sources: dict[str, dict[str, object]],
+) -> None:
+    risks = payload.get("risk_summary")
+    if not isinstance(risks, list):
+        return
+    kept = []
+    for risk in risks:
+        if not isinstance(risk, dict):
+            continue
+        try:
+            _validate_narrative(risk, fields=("risk",))
+            if sources:
+                _validate_claim_entry(risk, sources=sources, allowed={"risk"})
+        except (AssertionError, KeyError, TypeError, ValueError):
+            continue
+        kept.append(risk)
+    payload["risk_summary"] = kept
 
 
 def _derive_source_ids(

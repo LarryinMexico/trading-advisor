@@ -197,9 +197,15 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "Macro" in html
     assert "Quant/Technical" in html
     assert "Risk Chair" in html
+    assert "Technical" in html
+    assert "Fundamental" in html
+    assert "News/Event" in html
     assert "Bull" in html
     assert "Bear" in html
-    assert "基本面證據不足" not in html
+    assert "基本面證據不足" in html
+    assert "證據不足，暫不形成此角色判斷" in html
+    assert "角色支撐 4/6" in html
+    assert "AI 證據偏弱" not in html
     assert "重點標的委員會" in html
     assert "完整觀察清單" in html
     assert "資料／訊號品質" in html
@@ -211,6 +217,50 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "https://example.com/msft" in html
     assert "附件" not in html
     assert "404" not in html
+
+    weak_focus = payload["investment_synthesis"]["focus_tickers"][0]
+    weak_focus["analyst_views"] = [
+        {
+            "role": "technical",
+            "status": "insufficient_evidence",
+            "view": "技術面證據不足。",
+            "evidence_refs": [],
+            "source_ids": [],
+        },
+        {
+            "role": "fundamental",
+            "status": "insufficient_evidence",
+            "view": "基本面證據不足。",
+            "evidence_refs": [],
+            "source_ids": [],
+        },
+        {
+            "role": "news_event",
+            "status": "insufficient_evidence",
+            "view": "事件證據不足。",
+            "evidence_refs": [],
+            "source_ids": [],
+        },
+    ]
+    weak_focus["bull_case"] = {
+        "role": "bull",
+        "status": "insufficient_evidence",
+        "view": "多方證據不足。",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+    weak_focus["bear_case"] = {
+        "role": "bear",
+        "status": "insufficient_evidence",
+        "view": "空方證據不足。",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+
+    weak_html = render_email_summary(payload)
+
+    assert "角色支撐 1/6" in weak_html
+    assert "AI 證據偏弱" in weak_html
 
 
 def test_email_uses_watchlist_quant_stance_without_holdings() -> None:

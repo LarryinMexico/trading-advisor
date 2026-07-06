@@ -104,7 +104,8 @@ views plus compact Bull, Bear, and Risk Chair conclusions. Supported role views 
 evidence refs; Python derives their source ids from the evidence index before validation and
 persistence. Python also derives the Risk Chair stance and Quant/AI alignment instead of asking the
 model to repeat those values. An `insufficient_evidence` view cites no evidence and may use an empty
-view string.
+view string. The email summary renders these abstentions explicitly so the committee role coverage
+is visible instead of implying that missing roles were never evaluated.
 
 `synthesis` includes:
 

@@ -195,32 +195,40 @@ def _focus_section(
             "<p>目前沒有足夠證據形成重點標的。</p></section>"
         )
     cards = []
-    role_labels = {"technical": "Technical", "fundamental": "Fundamental", "news_event": "News"}
+    role_labels = {
+        "technical": "Technical",
+        "fundamental": "Fundamental",
+        "news_event": "News/Event",
+    }
     for item in focus:
         symbol = str(item.get("symbol", ""))
         quant = _effective_quant_stance(by_symbol.get(symbol, {}))
         ai = str(item.get("ai_stance", "watch"))
         alignment = "一致" if quant == ai else "分歧"
         lines = []
-        for view in item.get("analyst_views", []):
-            if not isinstance(view, dict) or view.get("status") != "supported":
-                continue
-            label = role_labels.get(str(view.get("role")), str(view.get("role", "Analyst")))
-            lines.append(
-                f"<li><strong>{escape(label)}</strong>：{escape(str(view.get('view', '')))}"
-                f"{_citation_links(view.get('source_ids'), sources)}</li>"
-            )
-        for field, label in (("bull_case", "Bull"), ("bear_case", "Bear")):
-            view = _dict(item.get(field))
-            if view.get("status") == "supported":
-                lines.append(
-                    f"<li><strong>{label}</strong>：{escape(str(view.get('view', '')))}"
-                    f"{_citation_links(view.get('source_ids'), sources)}</li>"
-                )
+        views_by_role = {
+            str(view.get("role")): view
+            for view in item.get("analyst_views", [])
+            if isinstance(view, dict)
+        }
+        role_views = [(label, views_by_role.get(role)) for role, label in role_labels.items()]
+        role_views.extend(
+            (label, _dict(item.get(field)))
+            for field, label in (("bull_case", "Bull"), ("bear_case", "Bear"))
+        )
+        supported_roles = sum(_role_is_supported(view) for _, view in role_views)
+        for label, view in role_views:
+            lines.append(_role_line(label, view, sources))
         chair = _dict(item.get("risk_chair"))
+        chair_supported = isinstance(chair.get("source_ids"), list) and bool(chair["source_ids"])
+        supported_count = supported_roles + (1 if chair_supported else 0)
+        support_note = f"角色支撐 {supported_count}/6"
+        if ai != "watch" and supported_count <= 1:
+            support_note += "，AI 證據偏弱"
         lines.append(
             f"<li><strong>Risk Chair</strong>：{escape(str(chair.get('conclusion', '待確認')))} "
-            f'<span class="muted">Quant {escape(quant)} / AI {escape(ai)}，{alignment}</span>'
+            f'<span class="muted">Quant {escape(quant)} / AI {escape(ai)}，{alignment}；'
+            f"{escape(support_note)}</span>"
             f"{_citation_links(chair.get('source_ids'), sources)}</li>"
         )
         unknown = str(chair.get("unresolved_unknown", "")).strip()
@@ -232,6 +240,34 @@ def _focus_section(
             "</article>"
         )
     return f'<section class="panel"><h2>重點標的委員會</h2>{"".join(cards)}</section>'
+
+
+def _role_line(
+    label: str,
+    view: dict[str, object] | None,
+    sources: dict[str, dict[str, object]],
+) -> str:
+    view = view or {}
+    if view.get("status") == "supported":
+        return (
+            f"<li><strong>{escape(label)}</strong>：{escape(str(view.get('view', '')))}"
+            f"{_citation_links(view.get('source_ids'), sources)}</li>"
+        )
+    text = str(view.get("view") or "證據不足，暫不形成此角色判斷。").strip()
+    if not text:
+        text = "證據不足，暫不形成此角色判斷。"
+    if not text.startswith("證據不足"):
+        text = f"證據不足：{text}"
+    return f'<li class="muted"><strong>{escape(label)}</strong>：{escape(text)}</li>'
+
+
+def _role_is_supported(view: dict[str, object] | None) -> bool:
+    return (
+        isinstance(view, dict)
+        and view.get("status") == "supported"
+        and isinstance(view.get("source_ids"), list)
+        and bool(view["source_ids"])
+    )
 
 
 def _score_guide_section(*, weekly: bool) -> str:

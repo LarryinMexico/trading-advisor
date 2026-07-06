@@ -439,10 +439,10 @@ def build_evidence_index(
         )
         metrics = row.get("market_metrics")
         if market_source and isinstance(metrics, dict):
-            for metric, comparator in (
-                ("return_20d", "zero return"),
-                ("relative_strength_20d", "SPY 20-day return"),
-            ):
+            metric_pairs = [("return_20d", "zero return")]
+            if symbol != "SPY":
+                metric_pairs.append(("relative_strength_20d", "SPY 20-day return spread"))
+            for metric, comparator in metric_pairs:
                 if metric in metrics:
                     add(
                         f"technical:{symbol}:{metric}",
@@ -556,7 +556,9 @@ def build_investment_prompt(
         "or causality. "
         "Label market causality; temporal proximity alone is not causality. "
         f"{causality_rule}"
-        "Keep VIX level and direction separate. Rising yields never imply risk-on by themselves. "
+        "Keep VIX level and direction separate; any VIX up/down wording requires "
+        "macro:VIXCLS:change. Any 2Y/10Y/curve up/down wording requires that series change ref. "
+        "Rising yields never imply risk-on by themselves. "
         "A curve change without growth and inflation evidence is observation only. "
         "News/Event requires subject_status=confirmed and observation_only=false. "
         "Valuation, dividend, and growth adjectives require numeric evidence with a comparator. "
@@ -568,7 +570,9 @@ def build_investment_prompt(
         "bear_case.role=bear. "
         "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
         "Ticker keys s/q/v/c mean symbol, quant stance, score, and signal quality. "
-        "Evidence metric returns, relative strength, margins, and yields are percentages. "
+        "Evidence metric returns, margins, and yields are percentages. Relative strength means "
+        "20-day return spread versus benchmark, never a ratio or below/above 1. For SPY use "
+        "return_20d/trend wording, not relative-strength wording. "
         "market_view、market_drivers、watchlist_view、focus_tickers、"
         "catalysts、risk_summary 六個頂層欄位都不得省略; empty arrays 沒有內容也必須輸出 []. "
         "Complete all six fields before adding detail. Summaries max 120 Chinese characters; "
@@ -1278,6 +1282,7 @@ def validate_investment_evidence(
             quant_stances=quant_stances or {},
         )
     _validate_macro_semantics(market_view, evidence_index)
+    _validate_relative_strength_language(market_view, focus, evidence_index)
     _validate_metric_language(focus, evidence_index)
     for catalyst in payload.get("catalysts", []):
         if not isinstance(catalyst, dict):
@@ -1405,23 +1410,76 @@ def _validate_macro_semantics(
     market_view: dict[str, object],
     evidence_index: dict[str, dict[str, object]],
 ) -> None:
-    text = str(market_view.get("macro_view", ""))
     refs = [str(ref) for ref in market_view.get("evidence_refs", [])]
     cited = [evidence_index[ref] for ref in refs if ref in evidence_index]
     risk_on_terms = ("risk-on", "風險偏好上升", "風險偏好改善", "支撐風險資產")
-    if "VIX" in text.upper() and any(term in text for term in ("上升", "下降", "增加", "減少")):
-        if "macro:VIXCLS:change" not in refs:
-            raise ValueError("VIX direction requires change evidence")
+    direction_terms = ("上升", "下降", "增加", "減少", "走高", "走低", "回落")
+    texts = [
+        str(market_view.get(field, ""))
+        for field in ("macro_view", "risk_chair_view")
+        if str(market_view.get(field, "")).strip()
+    ]
+    for text in texts:
+        if "VIX" in text.upper() and any(term in text for term in direction_terms):
+            if "macro:VIXCLS:change" not in refs:
+                raise ValueError("VIX direction requires change evidence")
+        yield_terms = ("10年", "十年", "2年", "兩年", "殖利率", "收益率", "曲線")
+        if any(term in text for term in yield_terms):
+            if any(term in text for term in direction_terms) and not any(
+                ref in refs
+                for ref in ("macro:DGS2:change", "macro:DGS10:change", "macro:T10Y2Y:change")
+            ):
+                raise ValueError("yield direction requires change evidence")
     yield_refs = ("macro:DGS2:change", "macro:DGS10:change", "macro:T10Y2Y:change")
     if any(ref.startswith(yield_refs) for ref in refs):
         if cited and all(item.get("observation_only") is True for item in cited):
-            if any(term in text for term in risk_on_terms):
+            if any(any(term in text for term in risk_on_terms) for text in texts):
                 raise ValueError(
                     "yield change cannot imply risk-on without growth/inflation evidence"
                 )
-    if "macro:VIXCLS:change" in refs and any(term in text for term in risk_on_terms):
+    if "macro:VIXCLS:change" in refs and any(
+        any(term in text for term in risk_on_terms) for text in texts
+    ):
         if _number(evidence_index["macro:VIXCLS:change"].get("value")) > 0:
             raise ValueError("rising VIX cannot imply improving risk appetite")
+
+
+def _validate_relative_strength_language(
+    market_view: dict[str, object],
+    focus_tickers: list[dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    values: list[dict[str, object]] = [
+        {"view": market_view.get(field), "evidence_refs": market_view.get("evidence_refs", [])}
+        for field in ("macro_view", "technical_view", "risk_chair_view")
+    ]
+    for item in focus_tickers:
+        values.extend([*item.get("analyst_views", []), item["bull_case"], item["bear_case"]])
+        values.append(
+            {
+                "view": item["risk_chair"].get("conclusion"),
+                "evidence_refs": item["risk_chair"].get("evidence_refs", []),
+            }
+        )
+    ratio_pattern = re.compile(
+        r"(相對強弱|relative strength).{0,12}(低於|高於|小於|大於|below|above)\s*1",
+        re.I,
+    )
+    for value in values:
+        text = str(value.get("view", ""))
+        if ratio_pattern.search(text):
+            raise ValueError("relative strength is a return spread, not a ratio")
+        refs = [str(ref) for ref in value.get("evidence_refs", [])]
+        if "相對強弱" in text and any(
+            ref == "technical:SPY:relative_strength_20d"
+            or (
+                ref in evidence_index
+                and evidence_index[ref].get("symbol") == "SPY"
+                and ref.endswith(":relative_strength_20d")
+            )
+            for ref in refs
+        ):
+            raise ValueError("SPY relative strength must use return or trend wording")
 
 
 def _validate_metric_language(

@@ -104,7 +104,8 @@ views plus compact Bull, Bear, and Risk Chair conclusions. Supported role views 
 evidence refs; Python derives their source ids from the evidence index before validation and
 persistence. Python also derives the Risk Chair stance and Quant/AI alignment instead of asking the
 model to repeat those values. An `insufficient_evidence` view cites no evidence and may use an empty
-view string.
+view string. The email summary renders these abstentions explicitly so the committee role coverage
+is visible instead of implying that missing roles were never evaluated.
 
 `synthesis` includes:
 
@@ -140,6 +141,12 @@ Each ticker row must include:
 - `fundamental_period_end`, `fundamental_period_type`, and `fundamental_taxonomy`
 - `fundamental_is_stale` and field-level fundamental provenance
 - `trigger_condition` and `invalidation_condition`
+
+Daily email rendering separates report generation time from market and macro data as-of dates.
+Ticker trigger and invalidation fields are rendered only as research observation conditions and
+must not be described as order placement, position sizing, or allocation instructions. Daily-bar
+emails must disclose that they do not include premarket quotes unless a future intraday provider
+explicitly supplies that data.
 
 Each `evidence_sources` entry includes:
 

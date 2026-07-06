@@ -608,6 +608,7 @@ def add_investment_synthesis_to_payload(
                 for row in payload.get("tickers", [])
                 if isinstance(row, dict)
             },
+            repair_invalid_analyst_views=True,
         )
     except (ProviderCallError, ValueError) as exc:
         fallback = _provider_only_synthesis(str(exc))
@@ -633,6 +634,7 @@ def parse_investment_synthesis(
     source_catalog: list[dict[str, object]] | None = None,
     evidence_index: dict[str, dict[str, object]] | None = None,
     quant_stances: dict[str, str] | None = None,
+    repair_invalid_analyst_views: bool = False,
 ) -> dict[str, Any]:
     payload = json.loads(_strip_fence(text))
     if not isinstance(payload, dict):
@@ -642,6 +644,12 @@ def parse_investment_synthesis(
         raise ValueError("investment synthesis fields do not match the required schema")
     _derive_source_ids(payload, evidence_index=evidence_index or {})
     _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
+    if repair_invalid_analyst_views:
+        _repair_invalid_analyst_views(
+            payload,
+            source_catalog=source_catalog,
+            evidence_index=evidence_index or {},
+        )
     assert_no_prohibited_content(json.dumps(payload, ensure_ascii=False))
     _validate_narrative(
         payload["market_view"],
@@ -670,6 +678,54 @@ def parse_investment_synthesis(
         quant_stances=quant_stances,
     )
     return deepcopy(payload)
+
+
+def _repair_invalid_analyst_views(
+    payload: dict[str, Any],
+    *,
+    source_catalog: list[dict[str, object]] | None,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    sources = {
+        str(source.get("id")): source
+        for source in source_catalog or []
+        if isinstance(source.get("id"), str)
+    }
+    focus = payload.get("focus_tickers")
+    if not isinstance(focus, list):
+        return
+    for item in focus:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol", "")).upper()
+        views = item.get("analyst_views")
+        if not isinstance(views, list):
+            continue
+        for view in views:
+            if not isinstance(view, dict) or view.get("status") != "supported":
+                continue
+            role = str(view.get("role", ""))
+            if role not in ANALYST_ROLES:
+                continue
+            try:
+                _validate_role_view(
+                    view,
+                    expected_role=role,
+                    symbol=symbol,
+                    evidence_index=evidence_index,
+                )
+                if sources:
+                    _validate_claim_entry(
+                        {**view, "claim_type": role},
+                        sources=sources,
+                        allowed={role},
+                        symbols={symbol},
+                    )
+            except (AssertionError, KeyError, TypeError, ValueError):
+                view["status"] = "insufficient_evidence"
+                view["view"] = "證據不足，暫不形成此角色判斷。"
+                view["evidence_refs"] = []
+                view["source_ids"] = []
 
 
 def _derive_source_ids(

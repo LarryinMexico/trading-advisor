@@ -389,6 +389,101 @@ def test_live_synthesis_request_uses_restricted_causality_schema(monkeypatch) ->
     assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
 
 
+def test_live_synthesis_repairs_invalid_analyst_role_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["analyst_views"].append(
+        {
+            "role": "fundamental",
+            "status": "supported",
+            "view": "新聞顯示基本面趨勢改善。",
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
+        }
+    )
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload: dict[str, object] = {
+        "report_type": "daily",
+        "report_date": "2026-07-02",
+        "market_overview": {
+            "regime": "risk-on",
+            "macro": {
+                "VIXCLS": {
+                    "value": 16.0,
+                    "change": -0.2,
+                    "source_id": "market-spy",
+                }
+            },
+        },
+        "tickers": [
+            {
+                "symbol": "SPY",
+                "stance": "watch",
+                "score": 0,
+                "confidence": 0.8,
+                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
+                "source_ids": ["market-spy"],
+            },
+            {
+                "symbol": "NVDA",
+                "stance": "buy",
+                "score": 50,
+                "confidence": 0.8,
+                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
+                "source_ids": ["market-nvda", "news-nvda"],
+            },
+        ],
+        "source_catalog": [
+            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
+            {
+                "id": "news-nvda",
+                "source_type": "news",
+                "symbols": ["NVDA"],
+                "subject_status": "confirmed",
+                "subject_symbol": "NVDA",
+                "observation_only": False,
+            },
+        ],
+    }
+    provider_config = ProviderConfig(
+        live_api_enabled=True,
+        default_llm_provider="groq",
+        providers={
+            "groq": ProviderDefinition(
+                name="groq",
+                api_key_env="GROQ_API_KEY",
+                max_requests_per_run=1,
+            )
+        },
+    )
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=provider_config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    repaired = synthesis["focus_tickers"][0]["analyst_views"][-1]
+    assert repaired == {
+        "role": "fundamental",
+        "status": "insufficient_evidence",
+        "view": "證據不足，暫不形成此角色判斷。",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+
+
 def test_investment_prompt_stays_within_budget_for_full_watchlist() -> None:
     prompt = build_investment_prompt(
         {

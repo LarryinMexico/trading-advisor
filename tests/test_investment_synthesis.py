@@ -202,6 +202,59 @@ def test_investment_prompt_is_compact_and_research_only() -> None:
     )
 
 
+def test_prompt_packet_reserves_focus_ticker_evidence_when_macro_crowded() -> None:
+    prompt = build_investment_prompt(_role_supported_payload())
+    packet = json.loads(prompt.split("\n\n", 1)[1])
+    evidence_ids = {item["id"] for item in packet["evidence"]}
+    source_ids = {source["id"] for source in packet["sources"]}
+
+    assert len(packet["sources"]) <= 6
+    assert "market-googl" in source_ids
+    assert "fundamental-googl" in source_ids
+    assert "news-googl" in source_ids
+    assert "technical:GOOGL:return_20d" in evidence_ids
+    assert "fundamental:GOOGL:revenue_yoy_pct" in evidence_ids
+    assert "source:news-googl" in evidence_ids
+    assert all(set(item["src"]).issubset(source_ids) for item in packet["evidence"])
+    assert all(values.get("source") in source_ids for values in packet["market"]["macro"].values())
+
+
+def test_evidence_items_expose_compact_role_hints() -> None:
+    prompt = build_investment_prompt(_role_supported_payload())
+    packet = json.loads(prompt.split("\n\n", 1)[1])
+    by_id = {item["id"]: item for item in packet["evidence"]}
+
+    technical = by_id["technical:GOOGL:return_20d"]
+    news = by_id["source:news-googl"]
+
+    assert technical["s"] == "GOOGL"
+    assert "technical" in technical["r"]
+    assert "bull" in technical["r"]
+    assert news["s"] == "GOOGL"
+    assert "news_event" in news["r"]
+    assert news.get("obs") is not True
+
+
+def test_focus_selection_prefers_role_supported_ticker_over_score_only() -> None:
+    prompt = build_investment_prompt(_role_supported_payload())
+
+    assert "focus_tickers 只能使用 ['GOOGL']" in prompt
+
+
+def test_multisymbol_news_requires_matching_confirmed_subject() -> None:
+    payload = _role_supported_payload()
+    news = next(source for source in payload["source_catalog"] if source["id"] == "news-googl")
+    news["symbols"] = ["GOOGL", "MSFT"]
+    news["subject_symbol"] = "MSFT"
+
+    prompt = build_investment_prompt(payload)
+    packet = json.loads(prompt.split("\n\n", 1)[1])
+
+    assert "focus_tickers 只能使用 ['GOOGL']" in prompt
+    assert "news-googl" not in {source["id"] for source in packet["sources"]}
+    assert "source:news-googl" not in {item["id"] for item in packet["evidence"]}
+
+
 def test_evidence_index_does_not_duplicate_structured_sources() -> None:
     evidence = build_evidence_index(
         {
@@ -912,7 +965,7 @@ def test_investment_prompt_stays_within_budget_for_full_watchlist() -> None:
     assert len(prompt) < 7_000
     assert len(packet["sources"]) <= 6
     assert all(len(str(source.get("text", ""))) <= 50 for source in packet["sources"])
-    assert all("roles" not in item for item in packet["evidence"])
+    assert all(isinstance(item.get("r"), list) for item in packet["evidence"])
     assert all(item.get("v") is not None for item in packet["evidence"] if "v" in item)
     assert "role_source_ids" not in packet
     assert all(set(row) <= {"s", "q", "v", "c"} for row in packet["tickers"])
@@ -1123,6 +1176,80 @@ def test_observation_only_evidence_cannot_support_buy_stance() -> None:
         )
 
 
+def test_non_watch_ai_requires_minimum_role_support() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["ai_stance"] = "buy"
+    response["focus_tickers"][0]["analyst_views"] = [
+        {
+            "role": "technical",
+            "status": "supported",
+            "view": "二十日趨勢仍提供支撐。",
+            "evidence_refs": ["technical:NVDA:return_20d"],
+            "source_ids": ["market-nvda"],
+        },
+        {
+            "role": "fundamental",
+            "status": "insufficient_evidence",
+            "view": "證據不足，暫不形成此角色判斷。",
+            "evidence_refs": [],
+            "source_ids": [],
+        },
+        {
+            "role": "news_event",
+            "status": "insufficient_evidence",
+            "view": "證據不足，暫不形成此角色判斷。",
+            "evidence_refs": [],
+            "source_ids": [],
+        },
+    ]
+    response["focus_tickers"][0]["bull_case"] = _insufficient_case("bull")
+    response["focus_tickers"][0]["bear_case"] = _insufficient_case("bear")
+    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = ["macro:VIXCLS:level"]
+    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["market-spy"]
+    response["focus_tickers"][0]["risk_chair"].pop("ai_stance")
+    response["focus_tickers"][0]["risk_chair"].pop("quant_alignment")
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+        quant_stances={"NVDA": "buy"},
+    )
+
+    assert parsed["focus_tickers"][0]["ai_stance"] == "watch"
+    assert parsed["focus_tickers"][0]["risk_chair"]["ai_stance"] == "watch"
+    assert parsed["focus_tickers"][0]["risk_chair"]["conclusion"] == (
+        "同標的角色支撐有限，AI 暫以觀察處理。"
+    )
+
+
+def test_focus_ticker_without_same_symbol_support_is_dropped() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["ai_stance"] = "buy"
+    response["focus_tickers"][0]["analyst_views"] = [
+        _insufficient_case("technical"),
+        _insufficient_case("fundamental"),
+        _insufficient_case("news_event"),
+    ]
+    response["focus_tickers"][0]["bull_case"] = _insufficient_case("bull")
+    response["focus_tickers"][0]["bear_case"] = _insufficient_case("bear")
+    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = ["macro:VIXCLS:level"]
+    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["market-spy"]
+    response["focus_tickers"][0]["risk_chair"].pop("ai_stance")
+    response["focus_tickers"][0]["risk_chair"].pop("quant_alignment")
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+        quant_stances={"NVDA": "buy"},
+    )
+
+    assert parsed["focus_tickers"] == []
+
+
 def test_macro_view_rejects_risk_on_claim_from_rising_yield_alone() -> None:
     response = _valid_response()
     response["market_view"]["macro_view"] = "十年期殖利率上升，支撐風險資產並提升風險偏好。"
@@ -1138,6 +1265,29 @@ def test_macro_view_rejects_risk_on_claim_from_rising_yield_alone() -> None:
     }
 
     with pytest.raises(ValueError, match="yield change cannot imply risk-on"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=evidence,
+        )
+
+
+def test_positive_rate_change_cannot_imply_improving_risk_appetite() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "十年期殖利率上升，風險偏好改善。"
+    response["market_view"]["evidence_refs"] = ["macro:DGS10:change"]
+    evidence = _evidence_index()
+    evidence["macro:DGS10:change"] = {
+        "symbol": None,
+        "roles": ["macro", "risk_chair"],
+        "source_ids": ["market-spy"],
+        "observation_only": False,
+        "value": 0.04,
+        "comparator": "previous observation",
+    }
+
+    with pytest.raises(ValueError, match="rising rates cannot imply improving risk appetite"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
@@ -1185,6 +1335,29 @@ def test_yield_direction_requires_change_evidence() -> None:
             valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
             evidence_index=_evidence_index(),
+        )
+
+
+def test_macro_and_risk_chair_reject_risk_on_from_rising_vix_and_yields() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "VIX小幅上揚但市場偏向風險偏好。"
+    response["market_view"]["risk_chair_view"] = "風險環境偏多，但仍需留意波動。"
+    response["market_view"]["evidence_refs"] = ["macro:VIXCLS:change"]
+    evidence = _evidence_index()
+    evidence["macro:VIXCLS:change"] = {
+        "symbol": None,
+        "roles": ["macro", "risk_chair"],
+        "source_ids": ["market-spy"],
+        "observation_only": False,
+        "value": 0.14,
+        "comparator": "previous observation",
+    }
+    with pytest.raises(ValueError, match="rising VIX cannot imply improving risk appetite"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=evidence,
         )
 
 
@@ -1250,6 +1423,94 @@ def test_past_event_cannot_be_rendered_as_catalyst() -> None:
                 {"id": "past-event", "source_type": "event", "symbols": ["NVDA"]},
             ],
         )
+
+
+def _insufficient_case(role: str) -> dict[str, object]:
+    return {
+        "role": role,
+        "status": "insufficient_evidence",
+        "view": "證據不足，暫不形成此角色判斷。",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+
+
+def _role_supported_payload() -> dict[str, object]:
+    return {
+        "report_type": "daily",
+        "report_date": "2026-07-01",
+        "market_overview": {
+            "regime": "risk-on",
+            "score": 4,
+            "agreement": 0.67,
+            "signals": {"trend": 1, "breadth": 1, "rates": 0},
+            "benchmarks": {"SPY": _large_market_metrics()},
+            "macro": {
+                "VIXCLS": {
+                    "value": 16.0,
+                    "change": 0.2,
+                    "date": "2026-07-01",
+                    "source_id": "fred-vix",
+                },
+                "DGS10": {
+                    "value": 4.4,
+                    "change": 0.1,
+                    "date": "2026-07-01",
+                    "source_id": "fred-dgs10",
+                },
+                "T10Y2Y": {
+                    "value": 0.3,
+                    "change": 0.1,
+                    "date": "2026-07-01",
+                    "source_id": "fred-t10y2y",
+                },
+            },
+        },
+        "tickers": [
+            {
+                "symbol": "LLY",
+                "stance": "buy",
+                "quant_stance": "buy",
+                "score": 90,
+                "confidence": 0.95,
+                "market_metrics": _large_market_metrics(),
+                "source_ids": [],
+            },
+            {
+                "symbol": "GOOGL",
+                "stance": "buy",
+                "quant_stance": "buy",
+                "score": 45,
+                "confidence": 0.85,
+                "market_metrics": _large_market_metrics(),
+                "fundamentals": {"revenue_yoy_pct": 12.0, "eps_yoy_pct": 8.0},
+                "source_ids": ["market-googl", "fundamental-googl", "news-googl"],
+            },
+        ],
+        "source_catalog": [
+            {"id": "fred-vix", "source_type": "macro", "symbols": []},
+            {"id": "fred-dgs10", "source_type": "macro", "symbols": []},
+            {"id": "fred-t10y2y", "source_type": "macro", "symbols": []},
+            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+            {"id": "market-googl", "source_type": "market", "symbols": ["GOOGL"]},
+            {
+                "id": "fundamental-googl",
+                "source_type": "fundamentals",
+                "symbols": ["GOOGL"],
+                "period_valid": True,
+            },
+            {
+                "id": "news-googl",
+                "source_type": "news",
+                "symbols": ["GOOGL"],
+                "title": "Alphabet company update",
+                "summary": "GOOGL confirmed company news.",
+                "subject_status": "confirmed",
+                "subject_symbol": "GOOGL",
+                "observation_only": False,
+            },
+        ],
+    }
 
 
 def _valid_response() -> dict[str, object]:

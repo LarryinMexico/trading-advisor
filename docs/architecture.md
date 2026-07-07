@@ -51,8 +51,13 @@ The committee is role separation inside one model call, not independent agents. 
 Quant/Technical, Fundamental, News/Event, Bull, Bear, and Risk Chair may only cite evidence refs
 eligible for their role. The Risk Chair produces the final AI second opinion but cannot alter the
 deterministic score or stance. The schema caps focus analysis at three tickers; the free-tier
-prompt currently selects one to keep the complete response inside Groq's TPM limit. Python derives
-source ids from evidence refs and derives Quant/AI alignment from immutable quant and AI stances.
+prompt currently selects at most one ticker with at least two same-symbol support categories to
+keep the complete response inside Groq's TPM limit. Its six source slots reserve focus market,
+period-valid fundamental, and confirmed event evidence before broad SPY, VIX, and yield context.
+Those selected ids bound the model-visible market packet, evidence index, and parser. Python
+derives source ids from evidence refs and derives Quant/AI alignment from immutable quant and AI
+stances. Zero-support focus output is removed; one-support output is forced to `watch` and receives
+a neutral deterministic Risk Chair conclusion.
 The live provider schema enforces the object shape and length limits, while Python validates and
 repairs repairable enum drift before the final source-eligibility gate.
 

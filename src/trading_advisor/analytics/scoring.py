@@ -31,30 +31,65 @@ def build_tactical_signal(
     coverage: float,
     freshness: float,
 ) -> dict[str, object]:
+    normalized_symbol = symbol.strip().upper()
     dimensions = {
         "trend": _trend(metrics),
-        "relative_strength": _threshold(float(metrics.get("relative_strength_20d", 0))),
+        "relative_strength": (
+            0.0
+            if normalized_symbol == "SPY"
+            else _threshold(float(metrics.get("relative_strength_20d", 0)))
+        ),
         "momentum": _momentum(metrics),
         "volume_volatility": _volume_volatility(metrics),
         "events": _clamp(event_score),
         "regime": {"risk-on": 100.0, "neutral": 0.0, "risk-off": -100.0}.get(market_regime, 0.0),
     }
-    score = round(sum(dimensions[name] * weight for name, weight in TACTICAL_WEIGHTS.items()), 2)
-    confidence = _confidence(dimensions, coverage=coverage, freshness=freshness)
+    active_dimensions = (
+        {name: value for name, value in dimensions.items() if name != "relative_strength"}
+        if normalized_symbol == "SPY"
+        else dimensions
+    )
+    active_weight = sum(TACTICAL_WEIGHTS[name] for name in active_dimensions)
+    score = round(
+        sum(active_dimensions[name] * TACTICAL_WEIGHTS[name] for name in active_dimensions)
+        / active_weight,
+        2,
+    )
+    confidence = _confidence(active_dimensions, coverage=coverage, freshness=freshness)
+    stance = map_stance(score, coverage=coverage)
+    trigger_condition, invalidation_condition = _observation_conditions(stance, metrics)
     return {
-        "symbol": symbol.strip().upper(),
+        "symbol": normalized_symbol,
         "score": score,
-        "stance": map_stance(score, coverage=coverage),
+        "stance": stance,
         "confidence": confidence,
         "dimensions": dimensions,
-        "trigger_condition": (
-            f"收盤站上20日高點 {float(metrics.get('high_20d', 0)):.2f}，且量比高於1.20。"
-        ),
-        "invalidation_condition": (
-            f"收盤跌破50日均線 {float(metrics.get('sma50', 0)):.2f}，"
-            f"或20日低點 {float(metrics.get('low_20d', 0)):.2f}。"
-        ),
+        "trigger_condition": trigger_condition,
+        "invalidation_condition": invalidation_condition,
     }
+
+
+def _observation_conditions(
+    stance: str,
+    metrics: Mapping[str, float | str],
+) -> tuple[str, str]:
+    high_20d = float(metrics.get("high_20d", 0))
+    low_20d = float(metrics.get("low_20d", 0))
+    sma50 = float(metrics.get("sma50", 0))
+    if stance == "buy":
+        return (
+            f"收盤站上20日高點 {high_20d:.2f}，且量比高於1.20。",
+            f"收盤跌破50日均線 {sma50:.2f}，或20日低點 {low_20d:.2f}。",
+        )
+    if stance == "sell":
+        return (
+            f"收盤跌破20日低點 {low_20d:.2f}，或跌破50日均線 {sma50:.2f}。",
+            f"收盤收復20日高點 {high_20d:.2f}，或站回50日均線 {sma50:.2f}。",
+        )
+    return (
+        f"等待收盤站上20日高點 {high_20d:.2f}，或跌破20日低點 {low_20d:.2f}。",
+        "區間突破或跌破後重新評估。",
+    )
 
 
 def build_strategic_signal(

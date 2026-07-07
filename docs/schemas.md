@@ -105,7 +105,9 @@ evidence refs; Python derives their source ids from the evidence index before va
 persistence. Python also derives the Risk Chair stance and Quant/AI alignment instead of asking the
 model to repeat those values. An `insufficient_evidence` view cites no evidence and may use an empty
 view string. The email summary renders these abstentions explicitly so the committee role coverage
-is visible instead of implying that missing roles were never evaluated.
+is visible instead of implying that missing roles were never evaluated. Focus cards with no
+same-symbol role support are omitted, while one-role cards are forced to `watch` and marked as weak
+AI evidence. Macro-only Risk Chair evidence is not ticker-specific role support.
 
 `synthesis` includes:
 
@@ -147,6 +149,17 @@ Ticker trigger and invalidation fields are rendered only as research observation
 must not be described as order placement, position sizing, or allocation instructions. Daily-bar
 emails must disclose that they do not include premarket quotes unless a future intraday provider
 explicitly supplies that data.
+
+Observation-condition direction follows the deterministic tactical stance:
+
+- `buy`: observe an upside 20-day breakout; invalidate on a 50-day average or 20-day low break.
+- `sell`: observe a 20-day low or 50-day average break; invalidate on reclaiming the 20-day high or
+  50-day average.
+- `watch`: wait for either boundary to break and then reassess.
+
+SPY does not score or render a self-relative-strength factor. Its remaining tactical weights are
+renormalized before applying the standard stance thresholds. Report tables translate internal
+factor keys such as `relative_strength` into user-facing Traditional Chinese labels.
 
 Each `evidence_sources` entry includes:
 

@@ -4,6 +4,7 @@ from trading_advisor.collectors.fixtures import load_fixture_source_items
 from trading_advisor.reports.builder import build_sample_report_payload, validate_report_payload
 from trading_advisor.reports.render_email_summary import (
     _effective_quant_stance,
+    _score_driver_summary,
     render_email_summary,
 )
 from trading_advisor.reports.render_html import render_html
@@ -120,6 +121,11 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
                 },
                 "trigger_condition": "站穩 20 日均線。",
                 "invalidation_condition": "跌破 50 日均線。",
+                "score_dimensions": {
+                    "trend": 100.0,
+                    "relative_strength": 50.0,
+                    "regime": 100.0,
+                },
                 "source_ids": ["market-msft"],
             }
         ],
@@ -252,6 +258,8 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "跌破 50 日均線" in html
     assert "完整觀察清單" in html
     assert "資料／訊號品質" in html
+    assert "relative_strength" not in html
+    assert "20日相對報酬差" in html
     assert "6 項中" in html
     assert "分數怎麼看" in html
     assert "趨勢 25%" in html
@@ -305,13 +313,68 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "角色支撐 1/6" in weak_html
     assert "AI 證據偏弱" in weak_html
 
+    payload["source_catalog"].append(
+        {
+            "id": "fred-vix",
+            "provider": "fred",
+            "source_type": "macro",
+            "symbols": [],
+            "title": "VIX",
+            "url": "https://example.com/vix",
+        }
+    )
+    weak_focus["analyst_views"][0] = {
+        "role": "technical",
+        "status": "supported",
+        "view": "二十日趨勢仍提供支撐。",
+        "evidence_refs": ["technical:MSFT:return_20d"],
+        "source_ids": ["market-msft"],
+    }
+    weak_focus["risk_chair"]["source_ids"] = ["fred-vix"]
+    macro_chair_html = render_email_summary(payload)
+
+    assert "角色支撐 1/6" in macro_chair_html
+    assert "AI 證據偏弱" in macro_chair_html
+
     payload["investment_synthesis"]["watchlist_view"]["summary"] = (
         "觀察清單風險證據有限，暫以中性風險處理。"
     )
+    payload["investment_synthesis"]["watchlist_view"]["risk_level"] = "high"
     limited_html = render_email_summary(payload)
 
     assert "整體風險：中（證據有限）" in limited_html
+    assert "整體風險：高（證據有限）" not in limited_html
+
+    weak_focus["risk_chair"]["ai_stance"] = "watch"
+    weak_focus["analyst_views"][0] = {
+        "role": "technical",
+        "status": "insufficient_evidence",
+        "view": "技術面證據不足。",
+        "evidence_refs": [],
+        "source_ids": [],
+    }
+    weak_focus["risk_chair"]["source_ids"] = []
+    no_support_html = render_email_summary(payload)
+
+    assert "目前沒有足夠證據形成重點標的" in no_support_html
 
 
 def test_email_uses_watchlist_quant_stance_without_holdings() -> None:
     assert _effective_quant_stance({"symbol": "MSFT", "quant_stance": "watch"}) == "watch"
+
+
+def test_spy_score_summary_omits_self_relative_strength() -> None:
+    summary = _score_driver_summary(
+        {
+            "symbol": "SPY",
+            "score_dimensions": {
+                "trend": 100.0,
+                "relative_strength": 100.0,
+                "regime": 100.0,
+            },
+        },
+        weekly=False,
+    )
+
+    assert "趨勢" in summary
+    assert "20日相對報酬差" not in summary

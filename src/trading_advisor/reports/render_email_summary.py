@@ -207,7 +207,7 @@ def _watchlist_view_section(
     level_labels = {"low": "低", "medium": "中", "high": "高"}
     risk_level = level_labels.get(str(view.get("risk_level")), "待確認")
     limited = _watchlist_view_is_evidence_limited(view, sources)
-    label = f"{risk_level}（證據有限）" if limited else risk_level
+    label = "中（證據有限）" if limited else risk_level
     citations = "" if limited else _citation_links(view.get("source_ids"), sources)
     return (
         '<section class="panel"><h2>觀察清單總覽</h2>'
@@ -255,10 +255,16 @@ def _focus_section(
         for label, view in role_views:
             lines.append(_role_line(label, view, sources))
         chair = _dict(item.get("risk_chair"))
-        chair_supported = isinstance(chair.get("source_ids"), list) and bool(chair["source_ids"])
+        chair_supported = _source_ids_support_symbol(
+            chair.get("source_ids"),
+            sources=sources,
+            symbol=symbol,
+        )
         supported_count = supported_roles + (1 if chair_supported else 0)
+        if supported_count == 0:
+            continue
         support_note = f"角色支撐 {supported_count}/6"
-        if ai != "watch" and supported_count <= 1:
+        if supported_count <= 1:
             support_note += "，AI 證據偏弱"
         lines.append(
             f"<li><strong>Risk Chair</strong>：{escape(str(chair.get('conclusion', '待確認')))} "
@@ -273,6 +279,11 @@ def _focus_section(
             '<article class="focus-card">'
             f"<h3>{escape(symbol)}</h3><ul>{''.join(lines)}</ul>"
             "</article>"
+        )
+    if not cards:
+        return (
+            '<section class="panel"><h2>重點標的委員會</h2>'
+            "<p>目前沒有足夠證據形成重點標的。</p></section>"
         )
     return f'<section class="panel"><h2>重點標的委員會</h2>{"".join(cards)}</section>'
 
@@ -303,6 +314,26 @@ def _role_is_supported(view: dict[str, object] | None) -> bool:
         and isinstance(view.get("source_ids"), list)
         and bool(view["source_ids"])
     )
+
+
+def _source_ids_support_symbol(
+    source_ids: object,
+    *,
+    sources: dict[str, dict[str, object]],
+    symbol: str,
+) -> bool:
+    if not isinstance(source_ids, list):
+        return False
+    normalized_symbol = symbol.upper()
+    for source_id in source_ids:
+        source = sources.get(str(source_id))
+        if not source:
+            continue
+        symbols = {str(value).upper() for value in source.get("symbols", [])}
+        subject_symbol = str(source.get("subject_symbol", "")).upper()
+        if normalized_symbol in symbols or subject_symbol == normalized_symbol:
+            return True
+    return False
 
 
 def _score_guide_section(*, weekly: bool) -> str:
@@ -599,16 +630,35 @@ def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
     if not isinstance(dimensions, dict):
         return ""
     weights = STRATEGIC_WEIGHTS if weekly else TACTICAL_WEIGHTS
+    labels = {
+        "trend": "趨勢",
+        "relative_strength": "20日相對報酬差",
+        "momentum": "動能",
+        "volume_volatility": "量價／波動",
+        "events": "事件",
+        "regime": "市場環境",
+        "growth": "成長",
+        "profitability_cashflow": "獲利／現金流",
+        "balance_sheet": "資產負債表",
+        "valuation": "估值",
+        "catalysts": "催化劑",
+        "medium_trend": "中期趨勢",
+        "macro": "宏觀",
+    }
+    symbol = str(row.get("symbol", "")).upper()
     contributions = [
         (name, float(value) * weights[name])
         for name, value in dimensions.items()
-        if name in weights and isinstance(value, int | float) and value
+        if name in weights
+        and not (symbol == "SPY" and name == "relative_strength")
+        and isinstance(value, int | float)
+        and value
     ]
     positive = sorted((item for item in contributions if item[1] > 0), key=lambda item: -item[1])
     negative = sorted((item for item in contributions if item[1] < 0), key=lambda item: item[1])
     parts = [
-        *(f"+{name} {value:.1f}" for name, value in positive[:2]),
-        *(f"{name} {value:.1f}" for name, value in negative[:2]),
+        *(f"+{labels.get(name, name)} {value:.1f}" for name, value in positive[:2]),
+        *(f"{labels.get(name, name)} {value:.1f}" for name, value in negative[:2]),
     ]
     return f'<br><span class="muted">{" / ".join(parts)}</span>' if parts else ""
 

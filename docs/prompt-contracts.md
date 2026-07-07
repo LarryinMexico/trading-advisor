@@ -78,7 +78,8 @@ Live daily/weekly reports use a Groq strict-shape JSON Schema. The response cont
 - `market_drivers`: at most two cited claims with `confirmed`, `likely`, or `unknown`
 - `watchlist_view`: overall risk view for the configured research watchlist
 - `focus_tickers`: schema maximum of three AI second opinions with Technical, Fundamental,
-  News/Event, Bull, Bear, and Risk Chair views; the free-tier prompt currently selects one
+  News/Event, Bull, Bear, and Risk Chair views; the free-tier prompt currently selects at most one
+  ticker with at least two same-symbol support categories
 - `catalysts`: at most two dated cited events
 - `risk_summary`: at most two cited risks
 
@@ -101,11 +102,22 @@ Eligibility is enforced after generation:
   available only inside a typed ticker claim.
 - A source id that exists but does not semantically support the claim is invalid.
 
+The six-source free-tier packet reserves same-symbol market, period-valid fundamental, and
+confirmed news/event slots for the selected focus ticker before adding SPY, VIX, and one
+yield/curve source. Prompt evidence includes compact role hints, but Python's evidence index remains
+the authority for role eligibility. The selected source ids also bound the compact market packet,
+evidence index, and live parser; catalog-only sources are not citeable by the model. Technical can
+use only same-symbol technical refs;
+Fundamental can use only same-symbol fundamental refs; News/Event can use only confirmed,
+non-observation refs whose confirmed subject matches the symbol; Bull and Bear may combine those
+same-symbol categories.
+
 Unverified statements are omitted or downgraded to observations. Only a source with
 `event_date >= report_date` may be called a catalyst. VIX level and direction are separate
 evidence refs; VIX directional wording requires `macro:VIXCLS:change`, and yield or curve
 directional wording requires the matching change ref. Yield or curve changes cannot imply risk-on
-without supporting growth and inflation evidence. Relative strength is a 20-day return spread
+without supporting growth and inflation evidence, and a positive 2Y or 10Y change cannot be
+described as improving risk appetite. Relative strength is a 20-day return spread
 against the benchmark, not a ratio; SPY should use return or trend wording instead. Valuation,
 dividend, and growth adjectives require numeric fundamental evidence and a comparator.
 
@@ -119,6 +131,9 @@ signal quality, or evidence attribution. Within one request it returns concise r
 not chain-of-thought. Python derives role source ids, the Risk Chair stance, and Quant/AI
 disagreement instead of asking the model to repeat deterministic values. Schema field and array
 limits control email length without cutting sentences.
+Focus output with no same-symbol supported role is removed. A focus ticker with only one
+same-symbol supported role is forced to `watch`; macro-only Risk Chair evidence does not increase
+ticker-specific role support.
 The Groq GPT-OSS request uses `reasoning_effort=low`, a 2,000-token completion ceiling, and at most
 6 compact sources. Focus output is capped by schema at three tickers and currently selects one in
 the free-tier prompt; drivers, events, and risks are capped at two each so the complete

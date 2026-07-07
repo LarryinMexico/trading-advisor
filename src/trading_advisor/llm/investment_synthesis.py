@@ -366,6 +366,9 @@ def build_evidence_index(
         str(source["id"]): source for source in catalog if isinstance(source.get("id"), str)
     }
     selected = sources or [_compact_source(source) for source in catalog]
+    selected_source_ids = {
+        str(source["id"]) for source in selected if isinstance(source.get("id"), str)
+    }
     index: dict[str, dict[str, object]] = {}
 
     def add(
@@ -401,6 +404,8 @@ def build_evidence_index(
             if not isinstance(values, dict) or not isinstance(values.get("source_id"), str):
                 continue
             source_ids = [str(values["source_id"])]
+            if source_ids[0] not in selected_source_ids:
+                continue
             if values.get("value") is not None:
                 add(
                     f"macro:{series}:level",
@@ -432,7 +437,8 @@ def build_evidence_index(
             (
                 source_id
                 for source_id, source in source_by_id.items()
-                if source.get("source_type") == "market"
+                if source_id in selected_source_ids
+                and source.get("source_type") == "market"
                 and symbol in {str(value).upper() for value in source.get("symbols", [])}
             ),
             None,
@@ -456,7 +462,8 @@ def build_evidence_index(
             (
                 source_id
                 for source_id, source in source_by_id.items()
-                if source.get("source_type") == "fundamentals"
+                if source_id in selected_source_ids
+                and source.get("source_type") == "fundamentals"
                 and source.get("period_valid") is True
                 and symbol in {str(value).upper() for value in source.get("symbols", [])}
             ),
@@ -485,11 +492,14 @@ def build_evidence_index(
         source_id = source.get("id")
         if not isinstance(source_id, str):
             continue
+        catalog_source = source_by_id.get(source_id, source)
+        source_type = str(source.get("type", ""))
         symbols = source.get("symbols")
         symbol = (
             str(symbols[0]).upper() if isinstance(symbols, list) and len(symbols) == 1 else None
         )
-        source_type = str(source.get("type", ""))
+        if source_type in {"news", "event", "filing"} and catalog_source.get("subject_symbol"):
+            symbol = str(catalog_source["subject_symbol"]).upper()
         if (
             source_type in {"market", "macro", "fundamentals"}
             and source_id in structured_source_ids
@@ -503,6 +513,11 @@ def build_evidence_index(
             "event": ["news_event", "bull", "bear", "risk_chair"],
             "filing": ["news_event", "bull", "bear", "risk_chair"],
         }.get(source_type, [])
+        if source_type in {"news", "event", "filing"} and (
+            catalog_source.get("subject_status") != "confirmed"
+            or catalog_source.get("observation_only") is True
+        ):
+            roles = []
         if roles:
             add(
                 f"source:{source_id}",
@@ -534,7 +549,12 @@ def build_investment_prompt(
     packet = {
         "report_type": payload.get("report_type"),
         "report_date": payload.get("report_date"),
-        "market": _compact_market_overview(payload.get("market_overview")),
+        "market": _compact_market_overview(
+            payload.get("market_overview"),
+            allowed_source_ids={
+                str(source["id"]) for source in source_catalog if isinstance(source.get("id"), str)
+            },
+        ),
         "tickers": [_compact_ticker(row) for row in tickers],
         "sources": source_catalog,
         "evidence": _prompt_evidence(evidence_index),
@@ -566,6 +586,10 @@ def build_investment_prompt(
         "Every ticker analyst, bull, bear, and chair view must cite evidence for the same symbol; "
         "SPY or macro context alone never supports a ticker view. Python derives source_ids from "
         "evidence_refs, so do not output source_ids where evidence_refs exists. "
+        "Role-ref matrix: Technical only technical:{symbol}:*; Fundamental only "
+        "fundamental:{symbol}:*; News/Event only confirmed same-symbol source:* with obs absent; "
+        "Bull/Bear may combine same-symbol technical, fundamental, or confirmed news refs. "
+        "If a role has no eligible ref, it must abstain with insufficient_evidence. "
         "analyst_views roles are technical/fundamental/news_event; bull_case.role=bull and "
         "bear_case.role=bear. "
         "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
@@ -590,7 +614,11 @@ def _prompt_evidence(
 ) -> list[dict[str, object]]:
     compact: list[dict[str, object]] = []
     for ref, evidence in evidence_index.items():
-        item: dict[str, object] = {"id": ref, "src": evidence.get("source_ids", [])}
+        item: dict[str, object] = {
+            "id": ref,
+            "src": evidence.get("source_ids", []),
+            "r": evidence.get("roles", []),
+        }
         if not ref.startswith("source:"):
             item["v"] = evidence.get("value")
             if evidence.get("comparator"):
@@ -624,19 +652,18 @@ def add_investment_synthesis_to_payload(
         source for source in payload.get("source_catalog", []) if isinstance(source, dict)
     ]
     context = _investment_context(payload)
-    valid_source_ids = {
-        str(source["id"]) for source in source_catalog if isinstance(source.get("id"), str)
-    }
-    valid_symbols = {
-        str(row["symbol"]).upper()
-        for row in payload.get("tickers", [])
-        if isinstance(row, dict) and isinstance(row.get("symbol"), str)
-    }
     prompt_sources = context["sources"]
     evidence_index = context["evidence_index"]
     assert isinstance(prompt_sources, list) and isinstance(evidence_index, dict)
     focus_symbols = context["focus_symbols"]
     assert isinstance(focus_symbols, list)
+    valid_source_ids = {
+        str(source["id"]) for source in prompt_sources if isinstance(source.get("id"), str)
+    }
+    valid_symbols = {str(symbol).upper() for symbol in focus_symbols}
+    prompt_source_catalog = [
+        source for source in source_catalog if str(source.get("id")) in valid_source_ids
+    ]
     evidence_source_ids = sorted(
         {
             source_id
@@ -668,7 +695,7 @@ def add_investment_synthesis_to_payload(
             valid_source_ids=valid_source_ids,
             valid_symbols=valid_symbols,
             confirmed_source_ids=confirmed_source_ids,
-            source_catalog=source_catalog,
+            source_catalog=prompt_source_catalog,
             evidence_index=evidence_index,
             quant_stances={
                 str(row.get("symbol", "")).upper(): str(
@@ -722,6 +749,7 @@ def parse_investment_synthesis(
             confirmed_source_ids=confirmed_source_ids or set(),
             valid_symbols=valid_symbols,
         )
+    _enforce_focus_support_floor(payload, evidence_index=evidence_index or {})
     _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
     assert_no_prohibited_content(json.dumps(payload, ensure_ascii=False))
     _validate_narrative(
@@ -807,7 +835,11 @@ def _repair_invalid_model_sections(
             sources=sources,
             evidence_index=evidence_index,
         ):
-            continue
+            replacement = _replacement_risk_chair(symbol=symbol, evidence_index=evidence_index)
+            if replacement is None:
+                continue
+            item["risk_chair"] = replacement
+            item["ai_stance"] = "watch"
         repaired_focus.append(item)
     payload["focus_tickers"] = repaired_focus
     _repair_market_drivers(
@@ -883,6 +915,9 @@ def _repair_watchlist_view(
         _validate_narrative(view, fields=("summary",))
     except (AssertionError, KeyError, TypeError, ValueError):
         view["summary"] = "觀察清單風險證據有限，暫以中性風險處理。"
+        view["risk_level"] = "medium"
+    if "證據有限" in str(view.get("summary", "")) or "中性風險" in str(view.get("summary", "")):
+        view["risk_level"] = "medium"
     if not sources:
         return
     try:
@@ -892,6 +927,7 @@ def _repair_watchlist_view(
         if source_ids:
             view["source_ids"] = source_ids
             view["summary"] = "觀察清單風險證據有限，暫以中性風險處理。"
+            view["risk_level"] = "medium"
 
 
 def _repair_analyst_views(
@@ -991,6 +1027,35 @@ def _risk_chair_is_valid(
     except (AssertionError, KeyError, TypeError, ValueError):
         return False
     return True
+
+
+def _replacement_risk_chair(
+    *,
+    symbol: str,
+    evidence_index: dict[str, dict[str, object]],
+) -> dict[str, object] | None:
+    ref = next(
+        (
+            evidence_ref
+            for evidence_ref, evidence in evidence_index.items()
+            if str(evidence.get("symbol", "")).upper() == symbol
+            and "risk_chair" in evidence.get("roles", [])
+        ),
+        None,
+    )
+    if ref is None:
+        return None
+    source_ids = [
+        str(source_id)
+        for source_id in evidence_index[ref].get("source_ids", [])
+        if isinstance(source_id, str)
+    ]
+    return {
+        "conclusion": "同標的證據有限，AI 暫以觀察處理。",
+        "unresolved_unknown": "仍需更多獨立證據確認。",
+        "evidence_refs": [ref],
+        "source_ids": source_ids,
+    }
 
 
 def _normalize_role(value: object) -> str:
@@ -1170,6 +1235,68 @@ def _derive_source_ids(
     elif isinstance(value, list):
         for child in value:
             _derive_source_ids(child, evidence_index=evidence_index)
+
+
+def _enforce_focus_support_floor(
+    payload: dict[str, object],
+    *,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    focus_tickers = payload.get("focus_tickers")
+    if not isinstance(focus_tickers, list):
+        return
+    kept: list[dict[str, object]] = []
+    for item in focus_tickers:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol", "")).upper()
+        role_values = [
+            view
+            for view in item.get("analyst_views", [])
+            if isinstance(view, dict) and view.get("status") == "supported"
+        ]
+        role_values.extend(
+            value
+            for value in (item.get("bull_case"), item.get("bear_case"))
+            if isinstance(value, dict) and value.get("status") == "supported"
+        )
+        chair = item.get("risk_chair")
+        if isinstance(chair, dict):
+            role_values.append(chair)
+        same_symbol_support = sum(
+            _view_has_same_symbol_evidence(value, symbol=symbol, evidence_index=evidence_index)
+            for value in role_values
+        )
+        ticker_role_refs = [
+            value
+            for value in role_values
+            if value is not chair and isinstance(value.get("evidence_refs"), list)
+        ]
+        has_model_role_refs = any(value["evidence_refs"] for value in ticker_role_refs)
+        if same_symbol_support == 0 and not has_model_role_refs:
+            continue
+        if same_symbol_support == 1:
+            item["ai_stance"] = "watch"
+            if isinstance(chair, dict):
+                chair["conclusion"] = "同標的角色支撐有限，AI 暫以觀察處理。"
+                chair.pop("ai_stance", None)
+                chair.pop("quant_alignment", None)
+        kept.append(item)
+    payload["focus_tickers"] = kept
+
+
+def _view_has_same_symbol_evidence(
+    value: dict[str, object],
+    *,
+    symbol: str,
+    evidence_index: dict[str, dict[str, object]],
+) -> bool:
+    refs = value.get("evidence_refs")
+    if not isinstance(refs, list):
+        return False
+    return any(
+        str(evidence_index.get(str(ref), {}).get("symbol", "")).upper() == symbol for ref in refs
+    )
 
 
 def _derive_risk_chair_fields(
@@ -1412,7 +1539,14 @@ def _validate_macro_semantics(
 ) -> None:
     refs = [str(ref) for ref in market_view.get("evidence_refs", [])]
     cited = [evidence_index[ref] for ref in refs if ref in evidence_index]
-    risk_on_terms = ("risk-on", "風險偏好上升", "風險偏好改善", "支撐風險資產")
+    risk_on_terms = (
+        "risk-on",
+        "風險偏好上升",
+        "風險偏好改善",
+        "偏向風險偏好",
+        "風險環境偏多",
+        "支撐風險資產",
+    )
     direction_terms = ("上升", "下降", "增加", "減少", "走高", "走低", "回落")
     texts = [
         str(market_view.get(field, ""))
@@ -1437,6 +1571,13 @@ def _validate_macro_semantics(
                 raise ValueError(
                     "yield change cannot imply risk-on without growth/inflation evidence"
                 )
+    rate_change_refs = ("macro:DGS2:change", "macro:DGS10:change")
+    if any(
+        ref in evidence_index and _number(evidence_index[ref].get("value")) > 0
+        for ref in rate_change_refs
+        if ref in refs
+    ) and any(any(term in text for term in risk_on_terms) for text in texts):
+        raise ValueError("rising rates cannot imply improving risk appetite")
     if "macro:VIXCLS:change" in refs and any(
         any(term in text for term in risk_on_terms) for text in texts
     ):
@@ -1734,7 +1875,11 @@ def _compact_ticker(row: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _compact_market_overview(value: object) -> dict[str, object]:
+def _compact_market_overview(
+    value: object,
+    *,
+    allowed_source_ids: set[str] | None = None,
+) -> dict[str, object]:
     market = value if isinstance(value, dict) else {}
     benchmarks = market.get("benchmarks") if isinstance(market.get("benchmarks"), dict) else {}
     sectors = market.get("sectors") if isinstance(market.get("sectors"), dict) else {}
@@ -1770,6 +1915,10 @@ def _compact_market_overview(value: object) -> dict[str, object]:
             }
             for series, values in macro.items()
             if series in {"DGS2", "DGS10", "T10Y2Y", "VIXCLS"}
+            and (
+                allowed_source_ids is None
+                or (isinstance(values, dict) and str(values.get("source_id")) in allowed_source_ids)
+            )
         },
     }
 
@@ -1789,39 +1938,100 @@ def _select_prompt_sources(
         if normalized in by_id and normalized not in selected_ids and len(selected_ids) < limit:
             selected_ids.append(normalized)
 
+    focus_symbols = _prompt_focus_symbols(payload)
+    focus_symbol = focus_symbols[0] if focus_symbols else None
+    focus_row = next(
+        (row for row in tickers if str(row.get("symbol", "")).upper() == focus_symbol),
+        None,
+    )
+    if focus_row is not None:
+        for category in ("technical", "fundamental", "news_event"):
+            source = next(
+                (
+                    candidate
+                    for candidate in catalog
+                    if _source_supports_role(candidate, symbol=focus_symbol, role=category)
+                ),
+                None,
+            )
+            if source is not None:
+                add(source.get("id"))
+
+    for source in catalog:
+        if _source_supports_role(source, symbol="SPY", role="technical"):
+            add(source.get("id"))
+            break
     market = payload.get("market_overview")
     macro = market.get("macro") if isinstance(market, dict) else None
     if isinstance(macro, dict):
-        for series in ("DGS10", "T10Y2Y", "VIXCLS"):
+        vix = macro.get("VIXCLS")
+        if isinstance(vix, dict):
+            add(vix.get("source_id"))
+        for series in ("DGS10", "T10Y2Y", "DGS2"):
             values = macro.get(series)
-            if isinstance(values, dict):
+            if isinstance(values, dict) and values.get("source_id") in by_id:
                 add(values.get("source_id"))
-    for source in catalog:
-        symbols = source.get("symbols")
-        if source.get("source_type") == "market" and isinstance(symbols, list):
-            if "SPY" in {str(symbol) for symbol in symbols}:
-                add(source.get("id"))
                 break
-    for row in _ranked_tickers(tickers)[:5]:
-        source_ids = row.get("source_ids")
-        if not isinstance(source_ids, list):
-            continue
-        eligible_ids = sorted(
-            source_ids,
-            key=lambda source_id: _prompt_source_priority(by_id.get(str(source_id))),
-        )
-        for source_id in eligible_ids:
+    if focus_row is not None:
+        for source_id in focus_row.get("source_ids", []):
             source = by_id.get(str(source_id))
-            if source is None or not _prompt_source_is_claim_eligible(source):
-                continue
-            add(source_id)
-            break
+            if source is not None and source.get("source_type") in {"news", "event", "filing"}:
+                if not _source_supports_role(
+                    source,
+                    symbol=focus_symbol,
+                    role="news_event",
+                ):
+                    continue
+            if source is not None and _prompt_source_is_claim_eligible(source):
+                previous_size = len(selected_ids)
+                add(source_id)
+                if len(selected_ids) > previous_size:
+                    break
     for source in catalog:
-        if source.get("source_type") in {"event", "news", "filing", "macro"}:
+        source_type = source.get("source_type")
+        if source_type == "macro" or (
+            source_type in {"event", "news", "filing"}
+            and focus_symbol
+            and _source_supports_role(source, symbol=focus_symbol, role="news_event")
+        ):
             add(source.get("id"))
     for source in catalog:
+        if source.get("source_type") in {"news", "event", "filing", "fundamentals", "market"}:
+            symbols = {str(value).upper() for value in source.get("symbols", [])}
+            if symbols and not ({"SPY", focus_symbol} & symbols):
+                continue
+        if source.get("source_type") in {"news", "event", "filing"} and focus_symbol:
+            if not _source_supports_role(source, symbol=focus_symbol, role="news_event"):
+                continue
         add(source.get("id"))
     return [_compact_source(by_id[source_id]) for source_id in selected_ids]
+
+
+def _source_supports_role(
+    source: dict[str, object],
+    *,
+    symbol: str,
+    role: str,
+) -> bool:
+    symbols = {str(value).upper() for value in source.get("symbols", [])}
+    if symbol not in symbols:
+        return False
+    source_type = str(source.get("source_type", ""))
+    if role == "technical":
+        return source_type == "market"
+    if role == "fundamental":
+        return source_type == "fundamentals" and source.get("period_valid") is True
+    if role == "news_event":
+        subject_symbol = str(source.get("subject_symbol", "")).upper()
+        if not subject_symbol and len(symbols) == 1:
+            subject_symbol = next(iter(symbols))
+        return (
+            source_type in {"news", "event", "filing"}
+            and source.get("subject_status") == "confirmed"
+            and source.get("observation_only") is not True
+            and subject_symbol == symbol
+        )
+    return False
 
 
 def _prompt_source_is_claim_eligible(source: dict[str, object]) -> bool:
@@ -1887,7 +2097,56 @@ def _ranked_tickers(tickers: list[dict[str, object]]) -> list[dict[str, object]]
 
 def _prompt_focus_symbols(payload: dict[str, object]) -> list[str]:
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
-    return [str(row.get("symbol", "")).upper() for row in _ranked_tickers(tickers)[:3]]
+    support = _role_support_matrix(payload, tickers=tickers)
+    eligible = [
+        row for row in tickers if len(support.get(str(row.get("symbol", "")).upper(), set())) >= 2
+    ]
+    ranked = sorted(
+        eligible,
+        key=lambda row: (
+            len(support.get(str(row.get("symbol", "")).upper(), set())),
+            abs(_number(row.get("score"))) * _number(row.get("confidence")),
+        ),
+        reverse=True,
+    )
+    return [str(row.get("symbol", "")).upper() for row in ranked[:1]]
+
+
+def _role_support_matrix(
+    payload: dict[str, object],
+    *,
+    tickers: list[dict[str, object]],
+) -> dict[str, set[str]]:
+    catalog = [source for source in payload.get("source_catalog", []) if isinstance(source, dict)]
+    matrix: dict[str, set[str]] = {}
+    for row in tickers:
+        symbol = str(row.get("symbol", "")).upper()
+        roles: set[str] = set()
+        metrics = row.get("market_metrics")
+        if (
+            isinstance(metrics, dict)
+            and "return_20d" in metrics
+            and any(
+                _source_supports_role(source, symbol=symbol, role="technical") for source in catalog
+            )
+        ):
+            roles.add("technical")
+        fundamentals = row.get("fundamentals")
+        if (
+            isinstance(fundamentals, dict)
+            and any(metric in fundamentals for metric in ("revenue_yoy_pct", "eps_yoy_pct"))
+            and any(
+                _source_supports_role(source, symbol=symbol, role="fundamental")
+                for source in catalog
+            )
+        ):
+            roles.add("fundamental")
+        if any(
+            _source_supports_role(source, symbol=symbol, role="news_event") for source in catalog
+        ):
+            roles.add("news_event")
+        matrix[symbol] = roles
+    return matrix
 
 
 def _number(value: object) -> float:

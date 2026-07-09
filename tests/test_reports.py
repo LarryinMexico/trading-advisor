@@ -378,3 +378,325 @@ def test_spy_score_summary_omits_self_relative_strength() -> None:
 
     assert "趨勢" in summary
     assert "20日相對報酬差" not in summary
+
+
+def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() -> None:
+    payload = {
+        "report_type": "daily",
+        "report_date": "2026-07-09",
+        "generated_at": "2026-07-09T09:28:50+08:00",
+        "market_overview": {
+            "regime": "neutral",
+            "agreement": 0.5,
+            "signals": {},
+            "benchmarks": {},
+            "macro": {},
+        },
+        "tickers": [
+            {
+                "symbol": "SPY",
+                "quant_stance": "watch",
+                "score": 0.0,
+                "confidence": 0.5,
+                "market_metrics": {"latest_date": "2026-07-08"},
+                "trigger_condition": "等待突破後重新評估。",
+                "invalidation_condition": "等待跌破後重新評估。",
+                "source_ids": ["market-spy"],
+            }
+        ],
+        "source_catalog": [
+            {
+                "id": "bls-ppi-2026-07-15",
+                "provider": "bls",
+                "source_type": "event",
+                "symbols": [],
+                "title": "Producer Price Index release",
+                "url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+            }
+        ],
+        "upcoming_events": [
+            {
+                "id": "bls-ppi-2026-07-15",
+                "date": "2026-07-15",
+                "event_type": "macro_release",
+                "title": "Producer Price Index release",
+                "symbols": [],
+                "verification_status": "confirmed",
+                "source_ids": ["bls-ppi-2026-07-15"],
+            }
+        ],
+        "investment_synthesis": {
+            "market_view": {},
+            "market_drivers": [],
+            "watchlist_view": {},
+            "focus_tickers": [],
+            "catalysts": [],
+            "risk_summary": [],
+            "provider": {
+                "name": "groq",
+                "model": "openai/gpt-oss-120b",
+                "fallback_reason": None,
+                "live_api_enabled": True,
+            },
+        },
+        "warnings": [],
+    }
+
+    html = render_email_summary(payload)
+
+    assert "Producer Price Index release" in html
+    assert "2026-07-15" in html
+    assert "目前沒有已驗證的近期事件" not in html
+
+
+def test_email_renders_calibration_banner_and_colored_signal_fields() -> None:
+    payload = {
+        "report_type": "daily",
+        "report_date": "2026-07-09",
+        "generated_at": "2026-07-09T09:28:50+08:00",
+        "quant_calibration_status": "failed",
+        "calibration": {
+            "model_version": "deterministic-quant-v1",
+            "status": "failed",
+            "evaluation_scope": "price-regime-only",
+        },
+        "market_overview": {
+            "regime": "risk-on",
+            "agreement": 0.67,
+            "signals": {},
+            "benchmarks": {},
+            "macro": {},
+        },
+        "tickers": [
+            {
+                "symbol": "JPM",
+                "quant_stance": "watch",
+                "tactical_stance": "buy",
+                "latest_weekly_stance": "buy",
+                "signal_label": "strong",
+                "score": 80.0,
+                "confidence": 0.95,
+                "market_metrics": {
+                    "return_1d_pct": -2.54,
+                    "return_20d": 6.27,
+                    "latest_date": "2026-07-08",
+                },
+                "trigger_condition": "收盤站上20日高點。",
+                "invalidation_condition": "收盤跌破50日均線。",
+                "source_ids": ["market-jpm"],
+            }
+        ],
+        "source_catalog": [
+            {
+                "id": "market-jpm",
+                "provider": "twelve-data",
+                "source_type": "market",
+                "symbols": ["JPM"],
+                "title": "JPM market data",
+                "url": "https://example.com/jpm",
+            }
+        ],
+        "investment_synthesis": {
+            "market_view": {},
+            "market_drivers": [],
+            "watchlist_view": {},
+            "focus_tickers": [],
+            "catalysts": [],
+            "risk_summary": [],
+            "provider": {
+                "name": "groq",
+                "model": "openai/gpt-oss-120b",
+                "fallback_reason": None,
+                "live_api_enabled": True,
+            },
+        },
+        "warnings": [],
+    }
+
+    html = render_email_summary(payload)
+
+    assert "信號校準" in html
+    assert "校準失敗" in html
+    assert "偏強" in html
+    assert "score-positive" in html
+    assert "quality-high" in html
+    assert "return-negative" in html
+    assert "return-positive" in html
+
+
+def test_email_uses_deterministic_role_facts_over_model_numeric_view() -> None:
+    payload = {
+        "report_type": "daily",
+        "report_date": "2026-07-09",
+        "generated_at": "2026-07-09T09:28:50+08:00",
+        "market_overview": {
+            "regime": "risk-on",
+            "agreement": 0.67,
+            "signals": {},
+            "benchmarks": {},
+            "macro": {},
+        },
+        "tickers": [
+            {
+                "symbol": "JPM",
+                "quant_stance": "buy",
+                "score": 80.0,
+                "confidence": 0.95,
+                "market_metrics": {"latest_date": "2026-07-08"},
+                "trigger_condition": "收盤站上20日高點。",
+                "invalidation_condition": "收盤跌破50日均線。",
+                "source_ids": ["market-jpm"],
+            }
+        ],
+        "source_catalog": [
+            {
+                "id": "market-jpm",
+                "provider": "twelve-data",
+                "source_type": "market",
+                "symbols": ["JPM"],
+                "title": "JPM market data",
+                "url": "https://example.com/jpm",
+            }
+        ],
+        "investment_synthesis": {
+            "market_view": {},
+            "market_drivers": [],
+            "watchlist_view": {},
+            "focus_tickers": [
+                {
+                    "symbol": "JPM",
+                    "ai_stance": "buy",
+                    "analyst_views": [
+                        {
+                            "role": "technical",
+                            "status": "supported",
+                            "view": "JPM 20日相對強弱低於SPY。",
+                            "deterministic_facts": ["20日相對報酬差 +5.18 個百分點。"],
+                            "evidence_refs": ["technical:JPM:relative_strength_20d"],
+                            "source_ids": ["market-jpm"],
+                        }
+                    ],
+                    "bull_case": {
+                        "role": "bull",
+                        "status": "insufficient_evidence",
+                        "view": "證據不足，暫不形成此角色判斷。",
+                        "evidence_refs": [],
+                        "source_ids": [],
+                    },
+                    "bear_case": {
+                        "role": "bear",
+                        "status": "insufficient_evidence",
+                        "view": "證據不足，暫不形成此角色判斷。",
+                        "evidence_refs": [],
+                        "source_ids": [],
+                    },
+                    "risk_chair": {
+                        "ai_stance": "buy",
+                        "quant_alignment": "aligned",
+                        "conclusion": "證據支持偏多，但需持續確認趨勢。",
+                        "evidence_refs": ["technical:JPM:relative_strength_20d"],
+                        "source_ids": ["market-jpm"],
+                    },
+                }
+            ],
+            "catalysts": [],
+            "risk_summary": [],
+            "provider": {
+                "name": "groq",
+                "model": "openai/gpt-oss-120b",
+                "fallback_reason": None,
+                "live_api_enabled": True,
+            },
+        },
+        "warnings": [],
+    }
+
+    html = render_email_summary(payload)
+
+    assert "20日相對報酬差 +5.18 個百分點" in html
+    assert "JPM 20日相對強弱低於SPY" not in html
+
+
+def test_email_market_committee_uses_deterministic_macro_facts_over_model_view() -> None:
+    payload = {
+        "report_type": "daily",
+        "report_date": "2026-07-09",
+        "generated_at": "2026-07-09T09:28:50+08:00",
+        "market_overview": {
+            "regime": "risk-on",
+            "agreement": 0.67,
+            "signals": {"trend": 1, "rates": 0, "volatility": 0},
+            "benchmarks": {
+                "SPY": {
+                    "return_1d_pct": -0.31,
+                    "return_20d": 1.10,
+                    "latest_close": 745.40,
+                    "latest_date": "2026-07-08",
+                },
+                "QQQ": {
+                    "return_1d_pct": 0.28,
+                    "return_20d": -0.54,
+                    "latest_close": 711.44,
+                    "latest_date": "2026-07-08",
+                },
+            },
+            "macro": {
+                "DGS10": {
+                    "value": 4.55,
+                    "change": 0.07,
+                    "date": "2026-07-08",
+                    "source_id": "fred-dgs10",
+                },
+                "VIXCLS": {
+                    "value": 16.13,
+                    "change": 0.56,
+                    "date": "2026-07-08",
+                    "source_id": "fred-vix",
+                },
+            },
+        },
+        "tickers": [
+            {
+                "symbol": "SPY",
+                "quant_stance": "watch",
+                "score": 0.0,
+                "confidence": 0.5,
+                "market_metrics": {"latest_date": "2026-07-08"},
+                "trigger_condition": "等待突破後重新評估。",
+                "invalidation_condition": "等待跌破後重新評估。",
+                "source_ids": ["market-spy"],
+            }
+        ],
+        "source_catalog": [],
+        "investment_synthesis": {
+            "market_view": {
+                "regime": "risk-on",
+                "macro_view": "10年期收益率下降且VIX下降，顯示市場風險降低。",
+                "technical_view": "SPY 20日報酬明顯轉弱。",
+                "risk_chair_view": "模型文字不應主導數字方向。",
+                "evidence_refs": ["macro:DGS10:change", "macro:VIXCLS:change"],
+                "source_ids": ["fred-dgs10", "fred-vix"],
+            },
+            "market_drivers": [],
+            "watchlist_view": {},
+            "focus_tickers": [],
+            "catalysts": [],
+            "risk_summary": [],
+            "provider": {
+                "name": "groq",
+                "model": "openai/gpt-oss-120b",
+                "fallback_reason": None,
+                "live_api_enabled": True,
+            },
+        },
+        "warnings": [],
+    }
+
+    html = render_email_summary(payload)
+
+    assert "10Y 4.55（Δ +0.07）" in html
+    assert "VIX 16.13（Δ +0.56）" in html
+    assert "SPY 20日報酬 +1.10%" in html
+    assert "收益率下降" not in html
+    assert "VIX下降" not in html
+    assert "SPY 20日報酬明顯轉弱" not in html

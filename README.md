@@ -62,8 +62,10 @@ three. All configured tickers remain in the deterministic table.
 
 The report uses deterministic, explainable rules. These scores are research diagnostics: they are
 not a probability of profit, a forecast return, or a substitute for independent investment
-judgment. The current weights and thresholds are heuristic until the walk-forward calibration
-workflow demonstrates stable out-of-sample predictive value.
+judgment. The live report path still uses `deterministic-quant-v1`; its weights and thresholds are
+heuristic until the walk-forward calibration workflow demonstrates stable out-of-sample predictive
+value. `deterministic-quant-v2` is currently a shadow-only calibration research artifact and does
+not change report stances.
 
 ### Market Regime
 
@@ -90,7 +92,10 @@ to `+100`.
 
 If data coverage is below `0.75`, the stance is forced to `watch`. Otherwise, scores at or above
 `+25` map to `buy`, scores at or below `-25` map to `sell`, and scores between those thresholds
-map to `watch`. A score exactly at a threshold is a borderline signal, not a strong conviction.
+map to `watch`. Calibration controls how those labels are shown to readers: validated manifests may
+show formal Buy/Sell/Watch, unvalidated or insufficient manifests show rule-based labels, and failed
+manifests keep the formal stance at Watch while displaying only bias labels such as strong, weak, or
+neutral. A score exactly at a threshold is a borderline signal, not a strong conviction.
 
 Example calculations from the current rules:
 
@@ -235,19 +240,36 @@ key before use.
 
 The deterministic score can be evaluated without enabling execution or portfolio simulation. The
 calibration command optionally backfills up to five years of Twelve Data daily bars, then writes an
-ignored point-in-time manifest with 5D/20D forward returns, rank IC, ICIR, stance hit rates,
+ignored point-in-time v1 manifest with 5D/20D forward returns, rank IC, ICIR, stance hit rates,
 score-bucket results, and expanding walk-forward folds:
 
 ```bash
 uv run python scripts/calibrate_quant_scores.py --fetch-live
 ```
 
-The command requires at least 756 SPY sessions and does not tune weights or thresholds. Its
+The v1 command requires at least 756 SPY sessions and does not tune weights or thresholds. Its
 `price-regime-only` scope deliberately excludes historical news and filing signals unless those
 point-in-time datasets are added later. A failed or insufficient result must not be presented as
 validated predictive performance. Pass the resulting manifest to a report command with
 `--calibration-manifest`; a manifest marked `failed` keeps factor diagnostics but forces the
-deterministic stance to `watch`.
+deterministic stance to `watch` and the email displays only strong/weak/neutral bias labels.
+Scheduled reports restore the latest `quant-calibration-latest` artifact when present; manifests
+with the wrong model version or history older than 90 days are treated as unvalidated.
+
+The experimental v2 path is manual and shadow-only:
+
+```bash
+uv run python scripts/calibrate_quant_scores.py \
+  --fetch-live \
+  --model-version deterministic-quant-v2 \
+  --output data/artifacts/quant-calibration-v2-shadow.json
+```
+
+`deterministic-quant-v2` evaluates price/volume factors only, derives fold weights from training
+data before scoring the test fold, uses close-T signals with next-session-open entry references,
+reports absolute and SPY-excess 5D/20D outcomes, and records 0/10/25 bps cost sensitivity. Its
+manifest always includes `shadow_mode: true` and `live_signal_enabled: false`; it is not consumed by
+scheduled reports or report stance generation.
 
 ## Agent-local Guidance
 

@@ -78,6 +78,13 @@ def test_weekly_evidence_report_uses_strategic_score() -> None:
         },
         source_item_id="sec-nvda-facts",
         created_at="2026-04-30T08:00:00+08:00",
+        metric_provenance={
+            "revenue_yoy_pct": {
+                "taxonomy": "us-gaap",
+                "period_end": "2026-03-31",
+                "source_item_id": "sec-nvda-facts",
+            }
+        },
     )
 
     payload = build_evidence_first_payload(
@@ -132,6 +139,48 @@ def test_stale_fundamentals_do_not_increase_coverage_or_strategic_score() -> Non
     assert row["strategic_score_dimensions"]["growth"] == 0.0
 
 
+def test_old_fundamentals_are_revalidated_even_if_persisted_flag_is_fresh() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {symbol: _bars(symbol, step=1) for symbol in set(["NVDA", *universe.all_symbols])}
+    stale = FundamentalSnapshot(
+        id="fundamental-nvda-2018-12-31",
+        symbol="NVDA",
+        period_end="2018-12-31",
+        period_type="annual",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_yoy_pct": 100.0, "net_income_ttm": 100.0},
+        source_item_id="sec-nvda-old",
+        created_at="2026-07-01T08:00:00+08:00",
+        metric_provenance={
+            "revenue_yoy_pct": {
+                "taxonomy": "us-gaap",
+                "period_end": "2018-12-31",
+                "source_item_id": "sec-nvda-old",
+            }
+        },
+        is_stale=False,
+    )
+
+    payload = build_evidence_first_payload(
+        items=[],
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={"NVDA": stale},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="weekly",
+        report_date="2026-07-03",
+    )
+
+    row = payload["tickers"][0]
+    assert row["coverage"] == 0.8
+    assert row["fundamental_status"] == "stale"
+    assert row["fundamental_is_stale"] is True
+    assert row["strategic_score_dimensions"]["growth"] == 0.0
+
+
 def test_failed_calibration_downgrades_stance_but_keeps_factor_score() -> None:
     symbols = load_symbol_config(ROOT / "config/symbols.yml")
     universe = load_market_universe_config(ROOT / "config/market_universe.yml")
@@ -156,7 +205,71 @@ def test_failed_calibration_downgrades_stance_but_keeps_factor_score() -> None:
     assert row["score"] >= 25
     assert row["tactical_stance"] == "buy"
     assert row["quant_stance"] == "watch"
+    assert row["signal_label"] == "strong"
     assert payload["quant_calibration_status"] == "failed"
+    assert payload["calibration"]["status"] == "failed"
+
+
+def test_payload_builds_deterministic_upcoming_events_from_source_catalog() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {symbol: _bars(symbol, step=1) for symbol in set(["NVDA", *universe.all_symbols])}
+    items = [
+        SourceItem(
+            id="bls-ppi-2026-07-15",
+            source_type="event",
+            provider="bls",
+            external_id="PPI:2026-07-15",
+            url="https://www.bls.gov/schedule/news_release/ppi.htm",
+            title="Producer Price Index release",
+            published_at="2026-07-15",
+            fetched_at="2026-07-09T08:00:00+08:00",
+            summary="PPI is scheduled for 2026-07-15.",
+            symbols=(),
+            raw={
+                "event_type": "macro_release",
+                "event_date": "2026-07-15",
+                "subject_status": "market",
+                "market_context": True,
+            },
+        ),
+        SourceItem(
+            id="event-nvda-too-far",
+            source_type="event",
+            provider="finnhub",
+            external_id="earnings:NVDA:2026-07-20",
+            url=None,
+            title="NVDA earnings scheduled",
+            published_at="2026-07-20",
+            fetched_at="2026-07-09T08:00:00+08:00",
+            summary="NVDA earnings are scheduled for 2026-07-20.",
+            symbols=("NVDA",),
+            raw={"event_type": "earnings", "event_date": "2026-07-20"},
+        ),
+    ]
+
+    payload = build_evidence_first_payload(
+        items=items,
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="daily",
+        report_date="2026-07-09",
+    )
+
+    assert payload["upcoming_events"] == [
+        {
+            "id": "bls-ppi-2026-07-15",
+            "date": "2026-07-15",
+            "event_type": "macro_release",
+            "title": "Producer Price Index release",
+            "symbols": [],
+            "verification_status": "confirmed",
+            "source_ids": ["bls-ppi-2026-07-15"],
+        }
+    ]
 
 
 def test_source_catalog_preserves_subject_and_future_event_eligibility() -> None:

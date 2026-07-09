@@ -125,25 +125,82 @@ jobs:
             echo "No prior SQLite state artifact found; starting with a new database."
           fi
 
+      - name: Restore quant calibration manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p data/artifacts /tmp/trading-advisor-calibration
+          restored="false"
+          runs="$(
+            gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/scheduled-reports.yml/runs?per_page=100" \
+              --jq '.workflow_runs[].id' \
+              2>/tmp/trading-advisor-calibration/gh-runs-error.log || true
+          )"
+          if [[ -z "${runs}" ]]; then
+            echo "::warning::No prior workflow runs could be listed; calibration remains unvalidated."
+            if [[ -s /tmp/trading-advisor-calibration/gh-runs-error.log ]]; then
+              cat /tmp/trading-advisor-calibration/gh-runs-error.log
+            fi
+            exit 0
+          fi
+          while read -r run_id; do
+            if [[ -z "${run_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+              continue
+            fi
+            artifact_id="$(
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
+                --jq '.artifacts[] | select(.name == "quant-calibration-latest" and (.expired | not)) | .id' \
+                2>/tmp/trading-advisor-calibration/gh-artifacts-error.log | head -n 1 || true
+            )"
+            if [[ -z "${artifact_id}" ]]; then
+              continue
+            fi
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" \
+              > /tmp/trading-advisor-calibration.zip; then
+              unzip -o /tmp/trading-advisor-calibration.zip -d /tmp/trading-advisor-calibration
+              manifest_path="$(
+                find /tmp/trading-advisor-calibration -type f -name quant-calibration-latest.json -print -quit
+              )"
+              if [[ -n "${manifest_path}" ]]; then
+                cp "${manifest_path}" data/artifacts/quant-calibration-latest.json
+                restored="true"
+                echo "Restored quant calibration manifest from run ${run_id}."
+                break
+              fi
+            fi
+          done <<< "${runs}"
+          if [[ "${restored}" != "true" ]]; then
+            echo "No quant calibration manifest artifact found; calibration remains unvalidated."
+          fi
+
       - name: Generate report
         shell: bash
         run: |
           set -euo pipefail
           report_type="${{ steps.report.outputs.report_type }}"
           report_date="${{ steps.report.outputs.report_date }}"
+          calibration_args=()
+          if [[ -f data/artifacts/quant-calibration-latest.json ]]; then
+            calibration_args=(--calibration-manifest data/artifacts/quant-calibration-latest.json)
+          fi
           if [[ "${report_type}" == "daily" ]]; then
             uv run python scripts/run_daily.py \
               --report-date "${report_date}" \
               --use-live-data \
               --use-llm \
               --llm-provider groq \
-              --llm-model openai/gpt-oss-120b
+              --llm-model openai/gpt-oss-120b \
+              "${calibration_args[@]}"
           else
             uv run python scripts/run_weekly.py \
               --report-date "${report_date}" \
               --use-llm \
               --llm-provider groq \
-              --llm-model openai/gpt-oss-120b
+              --llm-model openai/gpt-oss-120b \
+              "${calibration_args[@]}"
           fi
 
       - name: Check report artifact files
@@ -170,6 +227,15 @@ jobs:
         with:
           name: trading-advisor-state
           path: data/app.db
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload quant calibration manifest
+        if: ${{ always() && hashFiles('data/artifacts/quant-calibration-latest.json') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: quant-calibration-latest
+          path: data/artifacts/quant-calibration-latest.json
           if-no-files-found: error
           retention-days: 30
 

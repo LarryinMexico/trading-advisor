@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from trading_advisor.analytics.fundamental_validation import validate_fundamental_snapshot
 from trading_advisor.analytics.market import compute_market_metrics, compute_market_regime
 from trading_advisor.analytics.scoring import (
     build_strategic_signal,
@@ -57,11 +58,13 @@ def build_evidence_first_payload(
             market_regime=str(regime["label"]),
             report_date=report_date,
             company_name=symbol_config.company_name_by_symbol.get(symbol, symbol),
+            asset_type=symbol_config.asset_type_by_symbol.get(symbol, "equity"),
             report_type=report_type,
             calibration_status=calibration_status,
         )
         for symbol in watchlist
     ]
+    source_catalog = [_catalog_item(item, report_date=report_date) for item in all_items]
     payload: dict[str, object] = {
         "report_type": report_type,
         "report_date": report_date,
@@ -90,9 +93,15 @@ def build_evidence_first_payload(
             "macro": _macro_snapshot(all_items),
         },
         "quant_calibration_status": calibration_status,
+        "calibration": {
+            "model_version": "deterministic-quant-v1",
+            "status": calibration_status,
+            "evaluation_scope": "price-regime-only",
+        },
         "warnings": _warnings(rows, regime),
         "tickers": rows,
-        "source_catalog": [_catalog_item(item, report_date=report_date) for item in all_items],
+        "source_catalog": source_catalog,
+        "upcoming_events": _upcoming_events(all_items, report_date=report_date),
     }
     validate_report_payload(payload)
     return payload
@@ -107,10 +116,16 @@ def _ticker_row(
     market_regime: str,
     report_date: str,
     company_name: str,
+    asset_type: str,
     report_type: str,
     calibration_status: str,
 ) -> dict[str, object]:
-    usable_fundamental = fundamental if fundamental and not fundamental.is_stale else None
+    fundamental_validation = validate_fundamental_snapshot(
+        fundamental,
+        report_date=report_date,
+        not_applicable=asset_type == "etf",
+    )
+    usable_fundamental = fundamental if fundamental and fundamental_validation.is_valid else None
     matches = select_evidence_for_symbol(symbol, items, max_direct=5, max_market_context=3)
     source_ids = [match.source_item.id for match in matches]
     evidence = [match.source_item.summary for match in matches]
@@ -180,15 +195,30 @@ def _ticker_row(
         risks.append("目前缺少高相關個股事件或新聞證據。")
     if calibration_status == "failed":
         risks.append("歷史校準未顯示穩定預測力，stance 已降級為 watch。")
+    if fundamental_validation.issues:
+        risks.append("基本面資料未納入分數：" + "、".join(fundamental_validation.issues) + "。")
+    score_value = float(signal["score"])
     return {
         "symbol": symbol,
         "company_name": company_name,
+        "asset_type": asset_type,
         "stance": stance,
         "quant_stance": stance,
         "horizon": horizon,
         "score": signal["score"],
         "confidence": signal["confidence"],
+        "signal_label": _signal_label(
+            score=score_value,
+            tactical_stance=tactical_stance,
+            calibration_status=calibration_status,
+        ),
         "coverage": round(min(1.0, coverage), 2),
+        "quality_components": {
+            "market_coverage": 1.0 if metrics else 0.0,
+            "event_coverage": 1.0 if non_market_direct else 0.0,
+            "fundamental_valid": fundamental_validation.is_valid,
+            "freshness": freshness,
+        },
         "rationale": rationale,
         "evidence": evidence,
         "evidence_sources": [evidence_source_payload(match) for match in matches],
@@ -199,7 +229,10 @@ def _ticker_row(
         "fundamental_period_end": fundamental.period_end if fundamental else None,
         "fundamental_period_type": fundamental.period_type if fundamental else "unavailable",
         "fundamental_taxonomy": fundamental.taxonomy if fundamental else None,
-        "fundamental_is_stale": fundamental.is_stale if fundamental else False,
+        "fundamental_source_item_id": fundamental.source_item_id if fundamental else None,
+        "fundamental_is_stale": fundamental_validation.is_stale if fundamental else False,
+        "fundamental_status": fundamental_validation.status,
+        "fundamental_issues": list(fundamental_validation.issues),
         "fundamental_provenance": fundamental.metric_provenance if fundamental else {},
         "trigger_condition": signal["trigger_condition"],
         "invalidation_condition": signal["invalidation_condition"],
@@ -208,6 +241,22 @@ def _ticker_row(
         "strategic_score": strategic_score,
         "strategic_score_dimensions": strategic_dimensions,
     }
+
+
+def _signal_label(*, score: float, tactical_stance: str, calibration_status: str) -> str:
+    if calibration_status == "validated":
+        return tactical_stance
+    if calibration_status in {"unvalidated", "insufficient"}:
+        if score >= 25:
+            return "rule_buy"
+        if score <= -25:
+            return "rule_sell"
+        return "rule_watch"
+    if score >= 25:
+        return "strong"
+    if score <= -25:
+        return "weak"
+    return "neutral"
 
 
 def _event_score(matches: list[object]) -> float:
@@ -281,6 +330,57 @@ def _catalog_item(item: SourceItem, *, report_date: str) -> dict[str, object]:
         "observation_only": observation_only,
         "eligible_claim_types": _eligible_claim_types(item, observation_only=observation_only),
     }
+
+
+def _upcoming_events(items: list[SourceItem], *, report_date: str) -> list[dict[str, object]]:
+    try:
+        start = date.fromisoformat(report_date)
+    except ValueError:
+        return []
+    end = start + timedelta(days=7)
+    events: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for item in items:
+        if item.source_type != "event":
+            continue
+        event_date = item.raw.get("event_date")
+        if not isinstance(event_date, str):
+            event_date = item.published_at
+        try:
+            event_date_value = date.fromisoformat(str(event_date))
+        except ValueError:
+            continue
+        if not start <= event_date_value <= end:
+            continue
+        event_type = str(item.raw.get("event_type") or "event")
+        key = item.external_id or f"{item.provider}:{event_date}:{event_type}:{item.title}"
+        if key in seen:
+            continue
+        seen.add(key)
+        observation_only = bool(item.raw.get("observation_only"))
+        subject_status = str(item.raw.get("subject_status") or "confirmed")
+        verification_status = (
+            "candidate" if observation_only or subject_status == "ambiguous" else "confirmed"
+        )
+        events.append(
+            {
+                "id": item.id,
+                "date": event_date_value.isoformat(),
+                "event_type": event_type,
+                "title": item.title,
+                "symbols": list(item.symbols),
+                "verification_status": verification_status,
+                "source_ids": [item.id],
+            }
+        )
+    return sorted(
+        events,
+        key=lambda event: (
+            str(event["date"]),
+            0 if event["verification_status"] == "confirmed" else 1,
+            str(event["title"]),
+        ),
+    )
 
 
 def _eligible_claim_types(item: SourceItem, *, observation_only: bool) -> list[str]:

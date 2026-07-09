@@ -53,6 +53,19 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     assert "cancel-in-progress: false" in text
 
 
+def test_scheduled_workflow_restores_and_passes_quant_calibration_manifest() -> None:
+    text = WORKFLOW_PATH.read_text()
+
+    assert "name: Restore quant calibration manifest" in text
+    assert "quant-calibration-latest" in text
+    assert "data/artifacts/quant-calibration-latest.json" in text
+    assert "--calibration-manifest" in text
+    assert "calibration_args" in text
+    assert text.index("name: Restore quant calibration manifest") < text.index(
+        "name: Generate report"
+    )
+
+
 def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     text = WORKFLOW_PATH.read_text()
 

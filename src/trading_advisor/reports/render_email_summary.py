@@ -33,6 +33,7 @@ def render_email_summary(payload: dict[str, object]) -> str:
         '<main class="email-page">\n'
         f"<h1>{escape(title)}</h1>\n"
         f"{_data_scope_note(payload, market, tickers)}\n"
+        f"{_calibration_section(payload)}"
         f"{_market_section(market, synthesis, sources)}"
         f"{_drivers_section(synthesis, sources)}"
         f"{_watchlist_view_section(synthesis, sources)}"
@@ -41,7 +42,7 @@ def render_email_summary(payload: dict[str, object]) -> str:
         f"{_weekly_changes_section(tickers) if report_type == 'weekly' else ''}"
         f"{_watchlist_section(tickers, weekly=report_type == 'weekly')}"
         f"{_score_guide_section(weekly=report_type == 'weekly')}"
-        f"{_catalyst_section(synthesis, sources)}"
+        f"{_catalyst_section(payload, synthesis, sources)}"
         f"{_risk_section(payload, synthesis, sources)}"
         "</main>\n"
         "</body>\n"
@@ -68,6 +69,35 @@ def _data_scope_note(
         f"宏觀截至 {escape(macro_as_of or '待確認')}；"
         f"{escape('，'.join(dict.fromkeys(qualifiers)))}；"
         "內容為研究用途，不包含下單、部位大小或資產配置建議。</p>"
+    )
+
+
+def _calibration_section(payload: dict[str, object]) -> str:
+    calibration = _dict(payload.get("calibration"))
+    status = str(calibration.get("status") or payload.get("quant_calibration_status") or "").strip()
+    if not status:
+        return ""
+    model = str(calibration.get("model_version") or "deterministic-quant-v1")
+    labels = {
+        "validated": "校準通過",
+        "failed": "校準失敗",
+        "insufficient": "樣本不足",
+        "unvalidated": "尚未校準",
+    }
+    label = labels.get(status, status)
+    if status == "validated":
+        note = "Buy/Sell/Watch 可依目前校準狀態正常顯示。"
+    elif status == "failed":
+        note = "歷史樣本尚未證明穩定預測力，正式 stance 保持 Watch；分數只作偏強、偏弱或中性觀察。"
+    elif status == "insufficient":
+        note = "歷史樣本不足，Buy/Sell 僅作規則訊號，不代表已驗證預測力。"
+    else:
+        note = "尚未載入有效校準 manifest，Buy/Sell 僅作規則訊號，不代表已驗證預測力。"
+    return (
+        f'<section class="panel calibration calibration-{escape(status)}">'
+        "<h2>信號校準</h2>"
+        f"<p><strong>{escape(label)}</strong>：{escape(model)}。{escape(note)}</p>"
+        "</section>"
     )
 
 
@@ -105,7 +135,7 @@ def _market_section(
         cells.append(
             "<td>"
             f"<strong>{escape(symbol)}</strong><br>"
-            f"{_signed_pct(_metric(metrics, 'return_1d', 'return_1d_pct'))}<br>"
+            f"{_signed_pct_html(_metric(metrics, 'return_1d', 'return_1d_pct'))}<br>"
             f'<span class="muted">{_number(_metric(metrics, "close", "latest_close"))}</span>'
             "</td>"
         )
@@ -139,11 +169,7 @@ def _market_section(
             f'<p class="muted">前週環境：{escape(str(market["previous_regime"]))}；'
             f"本週變化：{escape(str(market.get('regime_change', 'changed')))}。</p>"
         )
-    committee = [
-        ("Macro", view.get("macro_view")),
-        ("Quant/Technical", view.get("technical_view")),
-        ("Risk Chair", view.get("risk_chair_view")),
-    ]
+    committee = _deterministic_market_committee(market, view)
     committee_lines = "".join(
         f"<li><strong>{label}</strong>：{escape(str(text))}</li>"
         for label, text in committee
@@ -172,6 +198,46 @@ def _market_section(
         + regime_change
         + "</section>"
     )
+
+
+def _deterministic_market_committee(
+    market: dict[str, object],
+    view: dict[str, object],
+) -> list[tuple[str, str]]:
+    macro = _dict(market.get("macro"))
+    benchmarks = _dict(market.get("benchmarks"))
+    macro_parts = []
+    for series_id, label in (("DGS10", "10Y"), ("DGS2", "2Y"), ("VIXCLS", "VIX")):
+        values = _dict(macro.get(series_id))
+        if values.get("value") is None:
+            continue
+        part = f"{label} {_number(values.get('value'))}"
+        if values.get("change") is not None:
+            part += f"（Δ {_signed_number(values.get('change'))}）"
+        macro_parts.append(part)
+    technical_parts = []
+    for symbol in ("SPY", "QQQ"):
+        metrics = _dict(benchmarks.get(symbol))
+        value = _metric(metrics, "return_20d", "return_20d_pct")
+        if isinstance(value, int | float):
+            technical_parts.append(f"{symbol} 20日報酬 {_signed_pct(value)}")
+    risk_parts = []
+    component_detail = _regime_component_detail(market).rstrip("。")
+    if component_detail:
+        risk_parts.append(component_detail)
+    if view.get("regime"):
+        risk_parts.append(f"AI 二階觀點環境標記 {view.get('regime')}")
+    return [
+        ("Macro", "；".join(macro_parts) if macro_parts else "宏觀數值資料不足。"),
+        (
+            "Quant/Technical",
+            "；".join(technical_parts) if technical_parts else "技術數值資料不足。",
+        ),
+        (
+            "Risk Chair",
+            "；".join(risk_parts) if risk_parts else "風險結論依上方市場訊號與資料品質判讀。",
+        ),
+    ]
 
 
 def _drivers_section(
@@ -295,6 +361,14 @@ def _role_line(
 ) -> str:
     view = view or {}
     if view.get("status") == "supported":
+        facts = _deterministic_facts_text(view)
+        if facts:
+            risk_note = str(view.get("risk_note", "")).strip()
+            suffix = f" {escape(risk_note)}" if risk_note else ""
+            return (
+                f"<li><strong>{escape(label)}</strong>：{facts}{suffix}"
+                f"{_citation_links(view.get('source_ids'), sources)}</li>"
+            )
         return (
             f"<li><strong>{escape(label)}</strong>：{escape(str(view.get('view', '')))}"
             f"{_citation_links(view.get('source_ids'), sources)}</li>"
@@ -305,6 +379,14 @@ def _role_line(
     if not text.startswith("證據不足"):
         text = f"證據不足：{text}"
     return f'<li class="muted"><strong>{escape(label)}</strong>：{escape(text)}</li>'
+
+
+def _deterministic_facts_text(view: dict[str, object]) -> str:
+    facts = view.get("deterministic_facts")
+    if not isinstance(facts, list):
+        return ""
+    clean = [str(fact).strip() for fact in facts if str(fact).strip()]
+    return escape(" ".join(clean[:3]))
 
 
 def _role_is_supported(view: dict[str, object] | None) -> bool:
@@ -391,8 +473,8 @@ def _key_observations_section(
             "<tr>"
             f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
             f"<td>{escape(_divergence_label(row))}</td>"
-            f'<td class="numeric">{_number(row.get("score"))}<br>'
-            f'<span class="muted">{_percent(row.get("confidence"))}</span></td>'
+            f'<td class="numeric">{_score_html(row.get("score"))}<br>'
+            f"{_quality_html(row.get('confidence'))}</td>"
             f"<td>{escape(str(row.get('trigger_condition') or '觀察條件不足。'))}</td>"
             f"<td>{escape(str(row.get('invalidation_condition') or '失效觀察不足。'))}</td>"
             "</tr>"
@@ -416,7 +498,7 @@ def _watchlist_section(
     for row in tickers:
         metrics = _dict(row.get("market_metrics"))
         comparison = ""
-        stance_value = escape(_effective_quant_stance(row))
+        stance_value = _signal_label_html(row)
         if weekly:
             comparison = (
                 f"<td>{escape(str(row.get('previous_stance') or 'new'))}</td>"
@@ -431,12 +513,12 @@ def _watchlist_section(
             f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
             f"<td>{stance_value}</td>"
             f"{comparison}"
-            f'<td class="numeric">{_number(row.get("score"))}{score_details}</td>'
-            f'<td class="numeric">{_percent(row.get("confidence"))}</td>'
+            f'<td class="numeric">{_score_html(row.get("score"))}{score_details}</td>'
+            f'<td class="numeric">{_quality_html(row.get("confidence"))}</td>'
             '<td class="numeric">'
-            f"{_signed_pct(_metric(metrics, 'return_1d', 'return_1d_pct'))}</td>"
+            f"{_signed_pct_html(_metric(metrics, 'return_1d', 'return_1d_pct'))}</td>"
             '<td class="numeric">'
-            f"{_signed_pct(_metric(metrics, 'return_20d', 'return_20d_pct'))}</td>"
+            f"{_signed_pct_html(_metric(metrics, 'return_20d', 'return_20d_pct'))}</td>"
             "</tr>"
         )
     weekly_headers = "<th>前次</th><th>變化</th>" if weekly else ""
@@ -482,10 +564,13 @@ def _weekly_changes_section(tickers: list[dict[str, object]]) -> str:
 
 
 def _catalyst_section(
+    payload: dict[str, object],
     synthesis: dict[str, object],
     sources: dict[str, dict[str, object]],
 ) -> str:
-    catalysts = [item for item in synthesis.get("catalysts", []) if isinstance(item, dict)]
+    catalysts = [item for item in payload.get("upcoming_events", []) if isinstance(item, dict)] or [
+        item for item in synthesis.get("catalysts", []) if isinstance(item, dict)
+    ]
     if not catalysts:
         return (
             '<section class="panel"><h2>今日與未來七日事件</h2>'
@@ -493,12 +578,26 @@ def _catalyst_section(
         )
     lines = [
         f"<li><strong>{escape(str(item.get('date', '待確認')))}</strong> "
-        f"{escape(str(item.get('title', '')))} "
-        f"{escape(', '.join(str(symbol) for symbol in item.get('symbols', [])))}"
+        f"{escape(str(item.get('title', '')))}"
+        f"{_event_symbols_text(item.get('symbols'))}"
+        f"{_event_status_text(item.get('verification_status'))}"
         f"{_citation_links(item.get('source_ids'), sources)}</li>"
         for item in catalysts
     ]
     return f'<section class="panel"><h2>今日與未來七日事件</h2><ul>{"".join(lines)}</ul></section>'
+
+
+def _event_symbols_text(value: object) -> str:
+    if not isinstance(value, list) or not value:
+        return ""
+    return " " + escape(", ".join(str(symbol) for symbol in value))
+
+
+def _event_status_text(value: object) -> str:
+    if not value:
+        return ""
+    labels = {"confirmed": "已確認", "candidate": "待確認"}
+    return f' <span class="muted">{escape(labels.get(str(value), str(value)))}</span>'
 
 
 def _risk_section(
@@ -755,12 +854,82 @@ def _number(value: object) -> str:
     return f"{float(value):,.2f}" if isinstance(value, int | float) else "-"
 
 
+def _signed_number(value: object) -> str:
+    return f"{float(value):+.2f}" if isinstance(value, int | float) else "-"
+
+
+def _score_html(value: object) -> str:
+    if not isinstance(value, int | float):
+        return '<span class="score score-neutral">-</span>'
+    score = float(value)
+    if score >= 25:
+        class_name = "score-positive"
+    elif score <= -25:
+        class_name = "score-negative"
+    else:
+        class_name = "score-neutral"
+    return f'<span class="score {class_name}">{score:,.2f}</span>'
+
+
+def _quality_html(value: object) -> str:
+    if not isinstance(value, int | float):
+        return '<span class="quality quality-low">品質 -</span>'
+    quality = float(value)
+    if quality >= 0.75:
+        class_name = "quality-high"
+        label = "高"
+    elif quality >= 0.5:
+        class_name = "quality-medium"
+        label = "中"
+    else:
+        class_name = "quality-low"
+        label = "低"
+    return f'<span class="quality {class_name}">品質{label} {_percent(value)}</span>'
+
+
 def _percent(value: object) -> str:
     return f"{float(value) * 100:.0f}%" if isinstance(value, int | float) else "-"
 
 
 def _signed_pct(value: object) -> str:
     return f"{float(value):+.2f}%" if isinstance(value, int | float) else "-"
+
+
+def _signed_pct_html(value: object) -> str:
+    if not isinstance(value, int | float):
+        return '<span class="return return-neutral">-</span>'
+    number = float(value)
+    if number > 0:
+        class_name = "return-positive"
+    elif number < 0:
+        class_name = "return-negative"
+    else:
+        class_name = "return-neutral"
+    return f'<span class="return {class_name}">{_signed_pct(value)}</span>'
+
+
+def _signal_label_html(row: dict[str, object]) -> str:
+    label = str(row.get("signal_label") or "").strip()
+    if not label:
+        return escape(_effective_quant_stance(row))
+    labels = {
+        "buy": "Buy",
+        "sell": "Sell",
+        "watch": "Watch",
+        "rule_buy": "規則 Buy",
+        "rule_sell": "規則 Sell",
+        "rule_watch": "規則 Watch",
+        "strong": "偏強",
+        "weak": "偏弱",
+        "neutral": "中性",
+    }
+    if label in {"buy", "rule_buy", "strong"}:
+        class_name = "signal-positive"
+    elif label in {"sell", "rule_sell", "weak"}:
+        class_name = "signal-negative"
+    else:
+        class_name = "signal-neutral"
+    return f'<span class="signal {class_name}">{escape(labels.get(label, label))}</span>'
 
 
 def _safe_failure(value: str) -> str:
@@ -991,6 +1160,56 @@ h3 {
 .stance-hold { background: #80620b; }
 .stance-sell { background: #b42318; }
 .stance-watch { background: #365f91; }
+.score,
+.quality,
+.return,
+.signal {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.score-positive,
+.return-positive,
+.signal-positive {
+  background: #e8f5ee;
+  color: #0f7b45;
+}
+.score-negative,
+.return-negative,
+.signal-negative {
+  background: #fdecea;
+  color: #b42318;
+}
+.score-neutral,
+.return-neutral,
+.signal-neutral {
+  background: #eef2f6;
+  color: #365f91;
+}
+.quality-high {
+  background: #e8f5ee;
+  color: #0f7b45;
+}
+.quality-medium {
+  background: #fff4d6;
+  color: #80620b;
+}
+.quality-low {
+  background: #eef2f6;
+  color: #5d6777;
+}
+.calibration-failed {
+  border-color: #f2b8b5;
+}
+.calibration-validated {
+  border-color: #a6d8bd;
+}
+.calibration-insufficient,
+.calibration-unvalidated {
+  border-color: #e9d08a;
+}
 ul {
   margin: 0;
   padding-left: 20px;

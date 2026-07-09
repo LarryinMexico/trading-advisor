@@ -55,9 +55,11 @@ prompt currently selects at most one ticker with at least two same-symbol suppor
 keep the complete response inside Groq's TPM limit. Its six source slots reserve focus market,
 period-valid fundamental, and confirmed event evidence before broad SPY, VIX, and yield context.
 Those selected ids bound the model-visible market packet, evidence index, and parser. Python
-derives source ids from evidence refs and derives Quant/AI alignment from immutable quant and AI
-stances. Zero-support focus output is removed; one-support output is forced to `watch` and receives
-a neutral deterministic Risk Chair conclusion.
+derives source ids, deterministic numeric fact text, and Quant/AI alignment from evidence refs and
+immutable quant and AI stances. The model may add non-numeric caveats, but email rendering uses
+Python-owned fact wording for return, spread, macro-change, and fundamental values. Zero-support
+focus output is removed; one-support output is forced to `watch` and receives a neutral
+deterministic Risk Chair conclusion.
 The live provider schema enforces the object shape and length limits, while Python validates and
 repairs repairable enum drift before the final source-eligibility gate.
 
@@ -136,10 +138,23 @@ evidence.
 
 ## Quant calibration
 
-`deterministic-quant-v1` remains an explainable heuristic until it demonstrates stable
-out-of-sample behavior. The opt-in calibration path reconstructs historical price/regime scores,
-uses expanding walk-forward folds, and evaluates 5D/20D forward returns, Spearman rank IC, ICIR,
-stance hit rates, and score buckets. Training and evaluation ranges never overlap. The generated
-manifest records formula version, scope, date range, samples, and results. A failed calibration
-keeps factor diagnostics visible but forces deterministic report stances to `watch`; the process
-does not optimize thresholds on the evaluation period.
+`deterministic-quant-v1` remains the live report calibration model and is an explainable heuristic
+until it demonstrates stable out-of-sample behavior. The opt-in v1 calibration path reconstructs
+historical price/regime scores, uses expanding walk-forward folds, and evaluates 5D/20D forward
+returns, Spearman rank IC, ICIR, stance hit rates, and score buckets. Training and evaluation ranges
+never overlap. The generated manifest records formula version, scope, date range, samples, and
+results. A failed calibration keeps factor diagnostics visible but forces deterministic report
+stances to `watch`; email display uses `strong`/`weak`/`neutral` labels instead of formal Buy/Sell.
+Unvalidated or insufficient calibration displays rule-based labels only. Scheduled reports restore
+the latest `quant-calibration-latest` artifact when present and ignore manifests with the wrong
+model version or stale history. The process does not optimize thresholds on the evaluation period.
+
+`deterministic-quant-v2` is a manual shadow calibration path. It evaluates price/volume factors
+only, fits feature weights on each training window before scoring the next test fold, caps any
+single factor at 35%, and records thresholds as training-derived. V2 signals use close-T data, entry
+references are the next session open, outcomes are 5D/20D closes, and metrics include absolute and
+SPY-excess returns with 0/10/25 bps cost sensitivity. Strict gates require enough out-of-sample
+folds, extreme-bucket samples, positive 20D rank IC lower bound, positive 20D strong-minus-weak
+net excess-return lower bound at 25 bps, positive spread in at least 60% of folds, non-negative 5D
+evidence, and leave-one-symbol-out robustness. The v2 manifest is always `shadow_mode: true` and
+`live_signal_enabled: false`; report generation does not consume it for live stances.

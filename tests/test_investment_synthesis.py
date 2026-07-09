@@ -353,6 +353,8 @@ def test_investment_schema_restricts_focus_to_packet_evidence() -> None:
     assert schema["$defs"]["source_ids"]["items"] == {"$ref": "#/$defs/source_id"}
     assert "role_source_id" not in schema["$defs"]
     assert "source_ids" not in schema["$defs"]["role_view"]["properties"]
+    assert "risk_note" in schema["$defs"]["role_view"]["properties"]
+    assert "deterministic_facts" not in schema["$defs"]["role_view"]["properties"]
 
 
 def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> None:
@@ -1372,6 +1374,55 @@ def test_relative_strength_language_rejects_ratio_wording() -> None:
             valid_symbols={"NVDA"},
             evidence_index=_evidence_index(),
         )
+
+
+def test_parser_attaches_python_deterministic_facts_for_relative_strength() -> None:
+    response = _valid_response()
+    response["focus_tickers"][0]["symbol"] = "JPM"
+    response["focus_tickers"][0]["analyst_views"][0]["view"] = "JPM 20日相對強弱低於SPY。"
+    response["focus_tickers"][0]["analyst_views"][0]["evidence_refs"] = [
+        "technical:JPM:relative_strength_20d"
+    ]
+    response["focus_tickers"][0]["analyst_views"][0]["source_ids"] = ["market-jpm"]
+    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = [
+        "technical:JPM:relative_strength_20d"
+    ]
+    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["market-jpm"]
+    response["focus_tickers"][0]["analyst_views"][1] = _insufficient_case("news_event")
+    response["focus_tickers"][0]["bull_case"] = {
+        "role": "bull",
+        "status": "supported",
+        "view": "同標的技術證據提供支持。",
+        "evidence_refs": ["technical:JPM:relative_strength_20d"],
+        "source_ids": ["market-jpm"],
+    }
+    response["focus_tickers"][0]["bear_case"] = {
+        "role": "bear",
+        "status": "supported",
+        "view": "同標的技術證據仍需追蹤。",
+        "evidence_refs": ["technical:JPM:relative_strength_20d"],
+        "source_ids": ["market-jpm"],
+    }
+    evidence = _evidence_index()
+    evidence["technical:JPM:relative_strength_20d"] = {
+        "symbol": "JPM",
+        "roles": ["technical", "bull", "bear", "risk_chair"],
+        "source_ids": ["market-jpm"],
+        "observation_only": False,
+        "value": 5.176,
+        "comparator": "SPY 20-day return spread",
+    }
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda", "market-jpm"},
+        valid_symbols={"JPM"},
+        evidence_index=evidence,
+        quant_stances={"JPM": "buy"},
+    )
+
+    technical = parsed["focus_tickers"][0]["analyst_views"][0]
+    assert technical["deterministic_facts"] == ["20日相對報酬差 +5.18 個百分點。"]
 
 
 def test_valuation_language_requires_fundamental_comparator() -> None:

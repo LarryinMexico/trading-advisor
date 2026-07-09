@@ -4,6 +4,7 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
+from trading_advisor.analytics.fundamental_validation import validate_fundamental_fields
 from trading_advisor.llm.investment_synthesis import (
     build_evidence_index,
     validate_investment_claims,
@@ -43,6 +44,8 @@ def validate_report_for_email(
     elif report_type == "weekly":
         _validate_weekly_window(payload)
         _validate_weekly_evidence(rows)
+        if _is_evidence_first(payload):
+            _validate_weekly_fundamental_coverage(rows)
     else:
         raise ReportReadinessError(f"Unsupported report type: {report_type}")
     return payload
@@ -109,6 +112,22 @@ def _validate_weekly_evidence(rows: list[dict[str, object]]) -> None:
         raise ReportReadinessError("Weekly report needs at least one source item")
 
 
+def _validate_weekly_fundamental_coverage(rows: list[dict[str, object]]) -> None:
+    if not any("fundamental_status" in row for row in rows):
+        return
+    applicable = [
+        row
+        for row in rows
+        if str(row.get("asset_type", "equity")).lower() != "etf"
+        and row.get("fundamental_status") != "not_applicable"
+    ]
+    if not applicable:
+        return
+    valid = [row for row in applicable if row.get("fundamental_status") == "valid"]
+    if len(valid) / len(applicable) < 0.8:
+        raise ReportReadinessError("週報基本面覆蓋不足")
+
+
 def _validate_weekly_window(payload: dict[str, object]) -> None:
     try:
         report_date = date.fromisoformat(str(payload["report_date"]))
@@ -148,7 +167,7 @@ def _validate_evidence_first(
     _validate_market_coverage(payload, rows)
     _validate_llm_source_ids(payload)
     _validate_llm_claim_eligibility(payload)
-    _validate_fundamental_periods(rows)
+    _validate_fundamental_periods(rows, report_date=str(payload.get("report_date", "")))
     _validate_no_portfolio_persistence(payload, rows)
 
 
@@ -235,13 +254,34 @@ def _validate_llm_source_ids(payload: dict[str, object]) -> None:
     visit(synthesis)
 
 
-def _validate_fundamental_periods(rows: list[dict[str, object]]) -> None:
+def _validate_fundamental_periods(
+    rows: list[dict[str, object]],
+    *,
+    report_date: str,
+) -> None:
     allowed = {None, "", "ttm", "annual", "unavailable"}
     for row in rows:
         if row.get("fundamental_period_type") not in allowed:
             raise ReportReadinessError("財務期間對齊失敗")
         if row.get("fundamental_is_stale") is True:
             raise ReportReadinessError("財務資料已過期")
+        period_end = row.get("fundamental_period_end")
+        period_type = row.get("fundamental_period_type")
+        if period_end in {None, ""} and period_type in {None, "", "unavailable"}:
+            continue
+        validation = validate_fundamental_fields(
+            period_end=period_end,
+            period_type=period_type,
+            taxonomy=row.get("fundamental_taxonomy"),
+            provenance=row.get("fundamental_provenance"),
+            source_item_id=row.get("fundamental_source_item_id"),
+            report_date=report_date,
+            persisted_is_stale=False,
+        )
+        if validation.is_stale:
+            raise ReportReadinessError("財務資料已過期")
+        if not validation.is_valid:
+            raise ReportReadinessError("財務期間對齊失敗")
 
 
 def _validate_llm_claim_eligibility(payload: dict[str, object]) -> None:

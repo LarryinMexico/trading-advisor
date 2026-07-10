@@ -58,7 +58,7 @@ ROLE_VIEW_SCHEMA: dict[str, object] = {
         "risk_note": SHORT_TEXT,
         "evidence_refs": EVIDENCE_REFS_REF,
     },
-    "required": ["role", "status", "view", "evidence_refs"],
+    "required": ["role", "status", "view", "risk_note", "evidence_refs"],
     "additionalProperties": False,
 }
 
@@ -594,8 +594,8 @@ def build_investment_prompt(
         "analyst_views roles are technical/fundamental/news_event; bull_case.role=bull and "
         "bear_case.role=bear. "
         "For supported role views, do not restate numeric direction or comparisons in view; "
-        "cite evidence_refs and let Python render deterministic facts. Use optional risk_note "
-        "only for non-numeric uncertainty or caveats. "
+        "cite evidence_refs and let Python render deterministic facts. Always include risk_note; "
+        "use it only for non-numeric uncertainty or caveats, otherwise return an empty string. "
         "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
         "Ticker keys s/q/v/c mean symbol, quant stance, score, and signal quality. "
         "Evidence metric returns, margins, and yields are percentages. Relative strength means "

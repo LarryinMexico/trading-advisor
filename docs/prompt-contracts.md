@@ -97,8 +97,9 @@ evidence array. All narrative fields contain Traditional Chinese, while tickers,
 finance abbreviations may remain English.
 Supported role `view` text must not restate numeric direction, spreads, or above/below comparisons;
 the model cites evidence refs and Python renders deterministic facts such as 20-day return or
-relative-return spread. Optional `risk_note` may contain non-numeric uncertainty or caveats.
-`deterministic_facts` is Python-owned and must not be emitted by the model.
+relative-return spread. The required `risk_note` key may contain non-numeric uncertainty or
+caveats; the model emits an empty string when no caveat applies. `deterministic_facts` is
+Python-owned and must not be emitted by the model.
 
 Eligibility is enforced after generation:
 

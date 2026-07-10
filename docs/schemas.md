@@ -108,9 +108,10 @@ Evidence-first `investment_synthesis` contains `market_view`, `market_drivers`, 
 views plus compact Bull, Bear, and Risk Chair conclusions. Supported role views cite prompt-local
 evidence refs; Python derives their source ids from the evidence index before validation and
 persistence. Python also derives deterministic role facts, the Risk Chair stance, and Quant/AI
-alignment instead of asking the model to repeat those values. Role views may include optional
-`risk_note` for non-numeric caveats; `deterministic_facts` is Python-owned and is not part of the
-model schema. An `insufficient_evidence` view cites no evidence and may use an empty view string.
+alignment instead of asking the model to repeat those values. The strict provider schema requires
+`risk_note` on every role view; it contains a non-numeric caveat or an empty string when no caveat
+applies. `deterministic_facts` is Python-owned and is not part of the model schema. An
+`insufficient_evidence` view cites no evidence and may use an empty view string.
 The email summary renders these abstentions explicitly so the committee role coverage is visible
 instead of implying that missing roles were never evaluated. Focus cards with no same-symbol role
 support are omitted, while one-role cards are forced to `watch` and marked as weak AI evidence.

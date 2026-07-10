@@ -354,7 +354,26 @@ def test_investment_schema_restricts_focus_to_packet_evidence() -> None:
     assert "role_source_id" not in schema["$defs"]
     assert "source_ids" not in schema["$defs"]["role_view"]["properties"]
     assert "risk_note" in schema["$defs"]["role_view"]["properties"]
+    assert "risk_note" in schema["$defs"]["role_view"]["required"]
     assert "deterministic_facts" not in schema["$defs"]["role_view"]["properties"]
+
+
+def test_live_provider_schema_requires_every_declared_object_property() -> None:
+    schema = build_investment_schema(
+        allow_confirmed=True,
+        relax_model_constraints=True,
+    )
+    pending: list[object] = [schema]
+
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            properties = value.get("properties")
+            if value.get("type") == "object" and isinstance(properties, dict):
+                assert set(properties) == set(value.get("required", []))
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
 
 
 def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> None:

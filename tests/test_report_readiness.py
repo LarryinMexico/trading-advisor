@@ -115,6 +115,28 @@ def test_weekly_with_warnings_and_data_is_ready(tmp_path: Path) -> None:
     assert validated["warnings"] == ["One source failed."]
 
 
+def test_evidence_first_weekly_requires_80_percent_valid_applicable_fundamentals(
+    tmp_path: Path,
+) -> None:
+    payload = _evidence_payload()
+    payload["report_type"] = "weekly"
+    payload["window_start"] = "2026-06-19"
+    payload["window_end"] = "2026-06-25"
+    payload["tickers"][0]["asset_type"] = "equity"
+    payload["tickers"][0]["fundamental_status"] = "invalid"
+    payload["tickers"][1]["asset_type"] = "equity"
+    payload["tickers"][1]["fundamental_status"] = "valid"
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="週報基本面覆蓋不足"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="weekly",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
 def test_evidence_first_daily_requires_complete_fresh_market_data(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["tickers"][0]["market_metrics"] = {}
@@ -242,6 +264,34 @@ def test_evidence_first_daily_rejects_directional_ambiguous_news(tmp_path: Path)
 def test_evidence_first_daily_rejects_stale_fundamentals(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["tickers"][0]["fundamental_is_stale"] = True
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="財務資料已過期"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
+def test_evidence_first_daily_recomputes_stale_fundamental_age(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["tickers"][0].update(
+        {
+            "fundamental_period_end": "2014-09-30",
+            "fundamental_period_type": "ttm",
+            "fundamental_taxonomy": "us-gaap",
+            "fundamental_is_stale": False,
+            "fundamental_provenance": {
+                "revenue_yoy_pct": {
+                    "taxonomy": "us-gaap",
+                    "period_end": "2014-09-30",
+                    "source_item_id": "fundamental-msft",
+                }
+            },
+        }
+    )
     json_path, html_path = _write_report(tmp_path, payload)
 
     with pytest.raises(ReportReadinessError, match="財務資料已過期"):

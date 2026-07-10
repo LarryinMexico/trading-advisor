@@ -6,7 +6,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from trading_advisor.analytics.calibration import evaluate_walk_forward
+from trading_advisor.analytics.calibration import evaluate_walk_forward, evaluate_walk_forward_v2
 from trading_advisor.collectors.twelve_data import collect_twelve_data_bars
 from trading_advisor.db import (
     connect_database,
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run point-in-time walk-forward diagnostics for deterministic-quant-v1."
+        description="Run point-in-time walk-forward diagnostics for deterministic quant models."
     )
     parser.add_argument("--database", type=Path, default=ROOT / "data/app.db")
     parser.add_argument("--fetch-live", action="store_true")
@@ -33,11 +33,21 @@ def main() -> None:
     parser.add_argument("--train-days", type=int, default=252)
     parser.add_argument("--test-days", type=int, default=63)
     parser.add_argument(
+        "--model-version",
+        choices=("deterministic-quant-v1", "deterministic-quant-v2"),
+        default="deterministic-quant-v1",
+        help=(
+            "v1 writes the live report calibration manifest; "
+            "v2 writes a shadow-only price/volume manifest."
+        ),
+    )
+    parser.add_argument(
         "--output",
         type=Path,
-        default=ROOT / "data/artifacts/quant-calibration-latest.json",
+        default=None,
     )
     args = parser.parse_args()
+    output_path = args.output or _default_output_for_model(args.model_version)
 
     load_env_file(ROOT / ".env")
     watchlist = load_watchlist(ROOT / "config/watchlist.yml")
@@ -61,20 +71,35 @@ def main() -> None:
             "At least 756 SPY sessions are required; "
             "rerun with --fetch-live and sufficient history."
         )
-    manifest = evaluate_walk_forward(
-        bars_by_symbol,
-        watchlist=watchlist.tickers,
-        core_symbols=universe.core_symbols,
-        sector_symbols=universe.sector_symbols,
-        train_days=args.train_days,
-        test_days=args.test_days,
-    )
+    if args.model_version == "deterministic-quant-v2":
+        manifest = evaluate_walk_forward_v2(
+            bars_by_symbol,
+            watchlist=watchlist.tickers,
+            train_days=args.train_days,
+            test_days=args.test_days,
+        )
+    else:
+        manifest = evaluate_walk_forward(
+            bars_by_symbol,
+            watchlist=watchlist.tickers,
+            core_symbols=universe.core_symbols,
+            sector_symbols=universe.sector_symbols,
+            train_days=args.train_days,
+            test_days=args.test_days,
+        )
     manifest["generated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    manifest["predictive_value_status"] = _predictive_value_status(manifest)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-    print(f"Calibration manifest: {args.output}")
+    if args.model_version == "deterministic-quant-v1":
+        manifest["predictive_value_status"] = _predictive_value_status(manifest)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    print(f"Calibration manifest: {output_path}")
     print(f"Predictive value: {manifest['predictive_value_status']}")
+
+
+def _default_output_for_model(model_version: str) -> Path:
+    if model_version == "deterministic-quant-v2":
+        return ROOT / "data/artifacts/quant-calibration-v2-shadow.json"
+    return ROOT / "data/artifacts/quant-calibration-latest.json"
 
 
 def _predictive_value_status(manifest: dict[str, object]) -> str:

@@ -55,6 +55,7 @@ ROLE_VIEW_SCHEMA: dict[str, object] = {
         },
         "status": {"type": "string", "enum": ["supported", "insufficient_evidence"]},
         "view": SHORT_TEXT,
+        "risk_note": SHORT_TEXT,
         "evidence_refs": EVIDENCE_REFS_REF,
     },
     "required": ["role", "status", "view", "evidence_refs"],
@@ -592,6 +593,9 @@ def build_investment_prompt(
         "If a role has no eligible ref, it must abstain with insufficient_evidence. "
         "analyst_views roles are technical/fundamental/news_event; bull_case.role=bull and "
         "bear_case.role=bear. "
+        "For supported role views, do not restate numeric direction or comparisons in view; "
+        "cite evidence_refs and let Python render deterministic facts. Use optional risk_note "
+        "only for non-numeric uncertainty or caveats. "
         "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
         "Ticker keys s/q/v/c mean symbol, quant stance, score, and signal quality. "
         "Evidence metric returns, margins, and yields are percentages. Relative strength means "
@@ -741,6 +745,7 @@ def parse_investment_synthesis(
     if repair_invalid_analyst_views:
         _strip_model_supplied_derived_fields(payload)
     _derive_source_ids(payload, evidence_index=evidence_index or {})
+    _attach_deterministic_facts(payload, evidence_index=evidence_index or {})
     if repair_invalid_analyst_views:
         _repair_invalid_model_sections(
             payload,
@@ -856,6 +861,7 @@ def _strip_model_supplied_derived_fields(value: object) -> None:
     if isinstance(value, dict):
         if "evidence_refs" in value:
             value.pop("source_ids", None)
+            value.pop("deterministic_facts", None)
         if "conclusion" in value and "unresolved_unknown" in value:
             value.pop("ai_stance", None)
             value.pop("quant_alignment", None)
@@ -1114,6 +1120,8 @@ def _mark_role_insufficient(view: dict[str, object], *, expected_role: str | Non
         view["role"] = expected_role
     view["status"] = "insufficient_evidence"
     view["view"] = "證據不足，暫不形成此角色判斷。"
+    view.pop("risk_note", None)
+    view.pop("deterministic_facts", None)
     view["evidence_refs"] = []
     view["source_ids"] = []
 
@@ -1235,6 +1243,59 @@ def _derive_source_ids(
     elif isinstance(value, list):
         for child in value:
             _derive_source_ids(child, evidence_index=evidence_index)
+
+
+def _attach_deterministic_facts(
+    payload: dict[str, Any],
+    *,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    for item in payload.get("focus_tickers", []):
+        if not isinstance(item, dict):
+            continue
+        role_values = [value for value in item.get("analyst_views", []) if isinstance(value, dict)]
+        role_values.extend(
+            value
+            for value in (item.get("bull_case"), item.get("bear_case"))
+            if isinstance(value, dict)
+        )
+        role_values.extend(value for value in (item.get("risk_chair"),) if isinstance(value, dict))
+        for value in role_values:
+            refs = value.get("evidence_refs")
+            if not isinstance(refs, list):
+                continue
+            facts = [
+                fact
+                for ref in refs
+                if (fact := _deterministic_fact_text(str(ref), evidence_index.get(str(ref), {})))
+            ]
+            if facts:
+                value["deterministic_facts"] = list(dict.fromkeys(facts))[:3]
+
+
+def _deterministic_fact_text(ref: str, evidence: dict[str, object]) -> str:
+    value = evidence.get("value")
+    if not isinstance(value, int | float):
+        return ""
+    if ref.endswith(":relative_strength_20d"):
+        return f"20日相對報酬差 {float(value):+.2f} 個百分點。"
+    if ref.endswith(":return_20d"):
+        return f"20日報酬 {float(value):+.2f}%。"
+    if ref.endswith(":return_1d"):
+        return f"1日報酬 {float(value):+.2f}%。"
+    if ref.startswith("macro:VIXCLS:change"):
+        return f"VIX 變化 {float(value):+.2f} 點。"
+    if ref.startswith("macro:") and ref.endswith(":change"):
+        series = ref.split(":")[1]
+        return f"{series} 變化 {float(value):+.2f}。"
+    if ref.startswith("macro:") and ref.endswith(":level"):
+        series = ref.split(":")[1]
+        return f"{series} 最新值 {float(value):.2f}。"
+    if ref.endswith(":revenue_yoy_pct"):
+        return f"營收年增 {float(value):+.2f}%。"
+    if ref.endswith(":eps_yoy_pct"):
+        return f"EPS 年增 {float(value):+.2f}%。"
+    return ""
 
 
 def _enforce_focus_support_floor(
@@ -1494,6 +1555,8 @@ def _validate_role_view(
             raise ValueError("insufficient evidence role must not cite evidence")
         return
     _validate_narrative(view, fields=("view",))
+    if str(view.get("risk_note", "")).strip():
+        _validate_narrative(view, fields=("risk_note",))
     if view.get("status") != "supported" or not refs or not sources:
         raise ValueError("supported role requires evidence")
     _validate_role_evidence(view, role=expected_role, symbol=symbol, evidence_index=evidence_index)
@@ -1775,7 +1838,7 @@ def _validate_narrative(value: object, *, fields: tuple[str, ...]) -> None:
             raise ValueError(f"investment synthesis field {field} must be text")
         limit = (
             SHORT_TEXT_MAX_LENGTH
-            if field in {"view", "conclusion", "unresolved_unknown"}
+            if field in {"view", "risk_note", "conclusion", "unresolved_unknown"}
             else NARRATIVE_MAX_LENGTH
         )
         if len(text) > limit:

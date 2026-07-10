@@ -103,7 +103,10 @@ def run_daily_report(
     rss_feeds = load_rss_feed_config(rss_feeds_path)
     market_universe = load_market_universe_config(market_universe_path)
     provider_config = load_provider_config(providers_path, allow_env_overrides=True)
-    calibration_status = load_calibration_status(calibration_manifest_path)
+    calibration_status = load_calibration_status(
+        calibration_manifest_path,
+        as_of_date=report_date,
+    )
     if not watchlist.tickers:
         raise ValueError("config/watchlist.yml must contain at least one ticker")
 

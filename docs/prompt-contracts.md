@@ -11,6 +11,9 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
 - Horizon must be `swing` or `long-term`.
 - Signal quality must be between 0 and 0.95 and represents coverage, freshness, and non-zero
   signal agreement. It is not a probability of profit, historical hit rate, or expected return.
+- Calibration status controls how deterministic scores are displayed. `validated` may display
+  formal Buy/Sell/Watch; `unvalidated` and `insufficient` display rule-based labels; `failed`
+  displays only bias labels (`strong`, `weak`, `neutral`) while formal stances remain `watch`.
 - Rationale must cite evidence rather than inventing unsupported claims.
 - Market-wide evidence must be labeled as market context and must not be described as direct
   ticker evidence.
@@ -27,6 +30,9 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
   tagging misses a known company or product name.
 - Weekly synthesis may discuss `previous_stance` and `stance_change`, but it must not modify the
   deterministic comparison fields.
+- The email's `upcoming_events` section is deterministic. LLM `catalysts` may provide commentary
+  only when no deterministic event list is present and must not remove or replace source-derived
+  dated events.
 
 ## Prohibited output
 
@@ -89,6 +95,10 @@ evidence index, rejects any supplied mismatch, and then validates the ids agains
 report. An `insufficient_evidence` role is an explicit abstention and therefore uses an empty
 evidence array. All narrative fields contain Traditional Chinese, while tickers, source names, and
 finance abbreviations may remain English.
+Supported role `view` text must not restate numeric direction, spreads, or above/below comparisons;
+the model cites evidence refs and Python renders deterministic facts such as 20-day return or
+relative-return spread. Optional `risk_note` may contain non-numeric uncertainty or caveats.
+`deterministic_facts` is Python-owned and must not be emitted by the model.
 
 Eligibility is enforced after generation:
 
@@ -113,7 +123,8 @@ non-observation refs whose confirmed subject matches the symbol; Bull and Bear m
 same-symbol categories.
 
 Unverified statements are omitted or downgraded to observations. Only a source with
-`event_date >= report_date` may be called a catalyst. VIX level and direction are separate
+`event_date >= report_date` may be called a catalyst, and deterministic `upcoming_events` remain
+the source of truth for the next-seven-day event section. VIX level and direction are separate
 evidence refs; VIX directional wording requires `macro:VIXCLS:change`, and yield or curve
 directional wording requires the matching change ref. Yield or curve changes cannot imply risk-on
 without supporting growth and inflation evidence, and a positive 2Y or 10Y change cannot be
@@ -127,10 +138,10 @@ that flag, the prompt forbids `confirmed`, and the live parser downgrades unsupp
 strict validation layer.
 
 The model cannot modify prices, financial values, deterministic quant scores, quant stances,
-signal quality, or evidence attribution. Within one request it returns concise role conclusions,
-not chain-of-thought. Python derives role source ids, the Risk Chair stance, and Quant/AI
-disagreement instead of asking the model to repeat deterministic values. Schema field and array
-limits control email length without cutting sentences.
+signal quality, deterministic facts, or evidence attribution. Within one request it returns concise
+role conclusions, not chain-of-thought. Python derives role source ids, deterministic role facts,
+the Risk Chair stance, and Quant/AI disagreement instead of asking the model to repeat deterministic
+values. Schema field and array limits control email length without cutting sentences.
 Focus output with no same-symbol supported role is removed. A focus ticker with only one
 same-symbol supported role is forced to `watch`; macro-only Risk Chair evidence does not increase
 ticker-specific role support.

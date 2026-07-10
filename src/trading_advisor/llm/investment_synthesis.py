@@ -800,6 +800,7 @@ def _repair_invalid_model_sections(
         if isinstance(source.get("id"), str)
     }
     _repair_schema_scalar_values(payload)
+    _repair_market_view_semantics(payload, evidence_index=evidence_index)
     _repair_watchlist_view(payload, sources=sources)
     focus = payload.get("focus_tickers")
     if not isinstance(focus, list):
@@ -903,6 +904,31 @@ def _repair_schema_scalar_values(payload: dict[str, Any]) -> None:
             risk["claim_type"] = "risk"
             if risk.get("severity") not in {"low", "medium", "high"}:
                 risk["severity"] = "medium"
+
+
+def _repair_market_view_semantics(
+    payload: dict[str, Any],
+    *,
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    market_view = payload.get("market_view")
+    if not isinstance(market_view, dict):
+        return
+    neutral = {
+        "macro_view": "宏觀方向證據不足，暫不形成方向判斷。",
+        "risk_chair_view": "宏觀風險證據有限，維持中性觀察。",
+    }
+    for field, replacement in neutral.items():
+        isolated = {
+            **market_view,
+            "macro_view": "",
+            "risk_chair_view": "",
+            field: market_view.get(field, ""),
+        }
+        try:
+            _validate_macro_semantics(isolated, evidence_index)
+        except (AssertionError, KeyError, TypeError, ValueError):
+            market_view[field] = replacement
 
 
 def _repair_watchlist_view(

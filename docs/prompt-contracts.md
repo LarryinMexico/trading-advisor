@@ -133,6 +133,11 @@ described as improving risk appetite. Relative strength is a 20-day return sprea
 against the benchmark, not a ratio; SPY should use return or trend wording instead. Valuation,
 dividend, and growth adjectives require numeric fundamental evidence and a comparator.
 
+The scheduled live parser treats unsupported market-direction prose as repairable model drift: it
+replaces the affected Macro or Risk Chair sentence with a neutral evidence-insufficient statement
+before the final validator. It never adds an uncited change ref. The non-repair parser remains
+strict and rejects the same unsupported wording for diagnostics and tests.
+
 The compact source packet exposes this eligibility as `causal=true`. When no visible source has
 that flag, the prompt forbids `confirmed`, and the live parser downgrades unsupported
 `confirmed` claims before the final validator. The non-repair parser retains the same rule as a

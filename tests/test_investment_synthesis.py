@@ -1345,6 +1345,25 @@ def test_risk_chair_vix_direction_requires_direction_evidence() -> None:
         )
 
 
+def test_live_parser_neutralizes_vix_direction_without_change_evidence() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "VIX 低於二十且持續下降。"
+    response["market_view"]["risk_chair_view"] = "VIX 雖低於二十但正在上升。"
+    response["market_view"]["evidence_refs"] = ["macro:VIXCLS:level"]
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+        quant_stances={"NVDA": "buy"},
+        repair_invalid_analyst_views=True,
+    )
+
+    assert parsed["market_view"]["macro_view"] == "宏觀方向證據不足，暫不形成方向判斷。"
+    assert parsed["market_view"]["risk_chair_view"] == "宏觀風險證據有限，維持中性觀察。"
+
+
 def test_yield_direction_requires_change_evidence() -> None:
     response = _valid_response()
     response["market_view"]["macro_view"] = "十年期殖利率上升，市場仍需觀察。"

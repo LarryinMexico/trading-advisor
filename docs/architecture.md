@@ -61,7 +61,10 @@ Python-owned fact wording for return, spread, macro-change, and fundamental valu
 focus output is removed; one-support output is forced to `watch` and receives a neutral
 deterministic Risk Chair conclusion.
 The live provider schema enforces the object shape and length limits, while Python validates and
-repairs repairable enum drift before the final source-eligibility gate.
+repairs repairable enum drift before the final source-eligibility gate. In live repair mode,
+market commentary that states a VIX, yield, or curve direction without the matching change ref is
+replaced with a neutral evidence-insufficient statement; the strict non-repair validator continues
+to reject the unsupported wording.
 
 ## Live provider routing
 

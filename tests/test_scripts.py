@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +25,14 @@ run_weekly = importlib.util.spec_from_file_location(
 assert run_weekly is not None and run_weekly.loader is not None
 run_weekly_module = importlib.util.module_from_spec(run_weekly)
 run_weekly.loader.exec_module(run_weekly_module)
+
+send_report_email = importlib.util.spec_from_file_location(
+    "send_report_email",
+    ROOT / "scripts/send_report_email.py",
+)
+assert send_report_email is not None and send_report_email.loader is not None
+send_report_email_module = importlib.util.module_from_spec(send_report_email)
+send_report_email.loader.exec_module(send_report_email_module)
 
 
 def test_rss_health_summary_does_not_include_secret_values(tmp_path: Path) -> None:
@@ -67,6 +77,65 @@ def test_manual_weekly_summary_lists_outputs_and_synthesis_status(tmp_path: Path
     assert str(tmp_path / "weekly.json") in summary
     assert str(tmp_path / "weekly.html") in summary
     assert "fallback=none" in summary
+
+
+def test_send_report_email_validate_only_does_not_open_delivery_path(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    json_path = tmp_path / "daily.json"
+    html_path = tmp_path / "daily.html"
+    watchlist_path = tmp_path / "watchlist.yml"
+    json_path.write_text(
+        json.dumps(
+            {
+                "report_type": "daily",
+                "report_date": "2026-07-10",
+                "synthesis": {
+                    "provider": {
+                        "name": "groq",
+                        "model": "openai/gpt-oss-120b",
+                        "live_api_enabled": True,
+                        "fallback_reason": None,
+                    }
+                },
+                "tickers": [
+                    {
+                        "symbol": "MSFT",
+                        "evidence_sources": [{"provider": "sec"}],
+                    }
+                ],
+            }
+        )
+    )
+    html_path.write_text("<html><body>Daily</body></html>")
+    watchlist_path.write_text("tickers:\n  - MSFT\n")
+
+    def fail_delivery(**_kwargs):
+        raise AssertionError("validate-only must not deliver email")
+
+    monkeypatch.setattr(send_report_email_module, "deliver_generated_report", fail_delivery)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "send_report_email.py",
+            "--report-type",
+            "daily",
+            "--json-path",
+            str(json_path),
+            "--html-path",
+            str(html_path),
+            "--watchlist-path",
+            str(watchlist_path),
+            "--validate-only",
+        ],
+    )
+
+    send_report_email_module.main()
+
+    assert capsys.readouterr().out.strip() == "Report readiness validated."
 
 
 def test_rss_live_check_continues_after_one_feed_fails(

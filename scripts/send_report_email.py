@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from trading_advisor.delivery.readiness import validate_report_for_email
 from trading_advisor.delivery.service import deliver_generated_report
 from trading_advisor.settings import load_env_file, load_watchlist
 
@@ -13,14 +14,26 @@ def main() -> None:
     parser.add_argument("--json-path", type=Path, required=True)
     parser.add_argument("--html-path", type=Path, required=True)
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
+    parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
+
+    watchlist = load_watchlist(args.watchlist_path).tickers
+    if args.validate_only:
+        validate_report_for_email(
+            json_path=args.json_path,
+            html_path=args.html_path,
+            expected_report_type=args.report_type,
+            expected_watchlist=watchlist,
+        )
+        print("Report readiness validated.")
+        return
 
     load_env_file(Path(".env"))
     deliver_generated_report(
         report_type=args.report_type,
         json_path=args.json_path,
         html_path=args.html_path,
-        expected_watchlist=load_watchlist(args.watchlist_path).tickers,
+        expected_watchlist=watchlist,
     )
     print("Email sent.")
 

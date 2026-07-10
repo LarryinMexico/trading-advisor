@@ -1,6 +1,17 @@
 name: scheduled-reports
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/scheduled-reports.yml
+      - config/**
+      - scripts/**
+      - src/**
+      - .python-version
+      - pyproject.toml
+      - uv.lock
   workflow_dispatch:
     inputs:
       report_type:
@@ -21,8 +32,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: scheduled-reports
-  cancel-in-progress: false
+  group: scheduled-reports-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   report:
@@ -85,7 +96,7 @@ jobs:
           runs="$(
             gh api --paginate \
               "repos/${GITHUB_REPOSITORY}/actions/workflows/scheduled-reports.yml/runs?per_page=100" \
-              --jq '.workflow_runs[].id' \
+              --jq '.workflow_runs[] | select(.event != "push") | .id' \
               2>/tmp/trading-advisor-state/gh-runs-error.log || true
           )"
           if [[ -z "${runs}" ]]; then
@@ -136,7 +147,7 @@ jobs:
           runs="$(
             gh api --paginate \
               "repos/${GITHUB_REPOSITORY}/actions/workflows/scheduled-reports.yml/runs?per_page=100" \
-              --jq '.workflow_runs[].id' \
+              --jq '.workflow_runs[] | select(.event != "push") | .id' \
               2>/tmp/trading-advisor-calibration/gh-runs-error.log || true
           )"
           if [[ -z "${runs}" ]]; then
@@ -222,7 +233,7 @@ jobs:
           fi
 
       - name: Upload SQLite state
-        if: ${{ always() && hashFiles('data/app.db') != '' }}
+        if: ${{ always() && github.event_name != 'push' && hashFiles('data/app.db') != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: trading-advisor-state
@@ -231,7 +242,7 @@ jobs:
           retention-days: 30
 
       - name: Upload quant calibration manifest
-        if: ${{ always() && hashFiles('data/artifacts/quant-calibration-latest.json') != '' }}
+        if: ${{ always() && github.event_name != 'push' && hashFiles('data/artifacts/quant-calibration-latest.json') != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: quant-calibration-latest
@@ -251,7 +262,7 @@ jobs:
           retention-days: 14
 
       - name: Send report email
-        if: ${{ always() }}
+        if: ${{ always() && github.event_name != 'push' }}
         env:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
@@ -264,3 +275,15 @@ jobs:
             --report-type "${report_type}" \
             --json-path "output/${report_date}-${report_type}-report.json" \
             --html-path "output/${report_date}-${report_type}-report.html"
+
+      - name: Validate report readiness
+        if: ${{ always() && github.event_name == 'push' }}
+        shell: bash
+        run: |
+          report_type="${{ steps.report.outputs.report_type }}"
+          report_date="${{ steps.report.outputs.report_date }}"
+          uv run python scripts/send_report_email.py \
+            --report-type "${report_type}" \
+            --json-path "output/${report_date}-${report_type}-report.json" \
+            --html-path "output/${report_date}-${report_type}-report.html" \
+            --validate-only

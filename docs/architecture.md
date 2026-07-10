@@ -127,9 +127,12 @@ The delivery path does not accept holdings, quantities, cost basis, market value
 critical readiness failure sends a sanitized data-quality email without stances or investment
 conclusions, then exits nonzero.
 
-The scheduled GitHub Actions workflow restores SQLite from the newest available state artifact,
-generates a report, uploads state/report artifacts, and only then attempts email delivery.
-Generated databases and reports never enter Git history.
+GitHub Actions runs offline lint, tests, and sample-report generation for every pull request and
+push to `main`. A relevant push to `main` also runs the live daily pipeline and email-readiness
+gate automatically without sending email or publishing test SQLite state. Scheduled and manually
+dispatched runs restore the newest non-push state artifact, generate a report, upload state/report
+artifacts, and only then attempt email delivery. Generated databases and reports never enter Git
+history.
 
 ## Retrieval strategy
 

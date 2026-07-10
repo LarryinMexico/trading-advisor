@@ -6,6 +6,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github/workflows/scheduled-reports.yml"
+CI_WORKFLOW_PATH = ROOT / ".github/workflows/ci.yml"
 
 
 def test_scheduled_workflow_has_expected_schedules_and_permissions() -> None:
@@ -20,7 +21,22 @@ def test_scheduled_workflow_has_expected_schedules_and_permissions() -> None:
         "contents": "read",
         "actions": "read",
     }
-    assert workflow["concurrency"]["cancel-in-progress"] == "false"
+    assert workflow["concurrency"] == {
+        "group": "scheduled-reports-${{ github.event_name }}",
+        "cancel-in-progress": "${{ github.event_name == 'push' }}",
+    }
+    assert workflow["on"]["push"] == {
+        "branches": ["main"],
+        "paths": [
+            ".github/workflows/scheduled-reports.yml",
+            "config/**",
+            "scripts/**",
+            "src/**",
+            ".python-version",
+            "pyproject.toml",
+            "uv.lock",
+        ],
+    }
     assert workflow["on"]["workflow_dispatch"]["inputs"]["report_type"]["options"] == [
         "daily",
         "weekly",
@@ -48,9 +64,15 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     )
     assert text.index("name: Upload SQLite state") < text.index("name: Send report email")
     assert text.index("name: Upload report artifact") < text.index("name: Send report email")
-    assert "name: Send report email\n        if: ${{ always() }}" in text
+    assert (
+        "name: Send report email\n        if: ${{ always() && github.event_name != 'push' }}"
+    ) in text
+    assert "name: Validate report readiness" in text
+    assert "--validate-only" in text
+    assert 'select(.event != "push")' in text
+    assert text.index("name: Send report email") < text.index("name: Validate report readiness")
     assert "actions: read" in text
-    assert "cancel-in-progress: false" in text
+    assert "cancel-in-progress: ${{ github.event_name == 'push' }}" in text
 
 
 def test_scheduled_workflow_restores_and_passes_quant_calibration_manifest() -> None:
@@ -97,3 +119,21 @@ def test_scheduled_workflow_runs_daily_and_weekly_commands() -> None:
     assert "--use-stooq-live" not in text
     assert "scripts/run_weekly.py" in text
     assert "--report-date" in text
+
+
+def test_ci_workflow_runs_offline_quality_gates_on_pr_and_main_push() -> None:
+    workflow = yaml.load(CI_WORKFLOW_PATH.read_text(), Loader=yaml.BaseLoader)
+    text = CI_WORKFLOW_PATH.read_text()
+
+    assert workflow["on"] == {
+        "pull_request": "",
+        "push": {"branches": ["main"]},
+    }
+    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["concurrency"]["cancel-in-progress"] == "true"
+    assert "uv sync --dev" in text
+    assert "uv run ruff check ." in text
+    assert "uv run ruff format --check ." in text
+    assert "uv run pytest -q" in text
+    assert "uv run python -m trading_advisor.pipelines.sample_report" in text
+    assert "secrets." not in text

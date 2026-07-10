@@ -199,6 +199,9 @@ coverage, freshness, and agreement, not win probability.
 
 GitHub Actions runs:
 
+- CI on every pull request and push to `main`: Ruff, formatting, pytest, and sample report.
+- Live daily readiness validation after relevant code/config pushes to `main`, without email or
+  production state upload.
 - Daily: Monday-Friday at 08:00 Asia/Taipei.
 - Weekly: Saturday at 09:00 Asia/Taipei.
 
@@ -217,8 +220,9 @@ External LLM synthesis is opt-in and guarded by `config/providers.yml`:
 - `--llm-model` must be provided unless `LLM_MODEL_REPORT` is set.
 
 If the provider is disabled, unavailable, or returns invalid JSON, the pipeline still writes
-diagnostic JSON/HTML with deterministic fallback, but the readiness gate blocks the investment
-email.
+diagnostic JSON/HTML with deterministic fallback. A required evidence-first report may pass
+readiness only with the controlled provider-only fallback and renders no AI opinions; other
+fallback reports remain blocked.
 
 Use `scripts/report_status.py` to inspect whether synthesis came from Groq or fallback:
 

@@ -148,9 +148,10 @@ uv run python scripts/run_weekly.py \
   --send-email
 ```
 
-The email readiness gate rejects fallback synthesis, incomplete/stale watchlist or market data,
-fixture evidence, invalid source ids, unexpected private position fields, empty weekly reports,
-and invalid weekly windows. A failed gate sends a sanitized data-quality email and exits nonzero.
+The email readiness gate rejects incomplete/stale watchlist or market data, fixture evidence,
+invalid source ids, unexpected private position fields, empty weekly reports, and invalid weekly
+windows. A controlled evidence-first synthesis fallback may send deterministic content only. A
+failed production gate sends a sanitized data-quality email and exits nonzero.
 
 ## GitHub Actions scheduling
 
@@ -159,8 +160,13 @@ and invalid weekly windows. A failed gate sends a sanitized data-quality email a
 - Monday-Friday 08:00 Asia/Taipei daily reports.
 - Saturday 09:00 Asia/Taipei weekly reports.
 - Manual `workflow_dispatch` for either report type.
+- Automatic live daily generation and readiness validation after relevant pushes to `main`.
+- Push validation does not send email or publish SQLite/calibration state artifacts.
 - SQLite state retention for 30 days.
 - JSON/HTML report artifact retention for 14 days.
+
+`.github/workflows/ci.yml` runs Ruff, formatting, pytest, and fixture sample-report generation on
+every pull request and push to `main`. It does not use repository secrets or live providers.
 
 Add private repository secrets:
 
@@ -175,15 +181,17 @@ gh secret set SMTP_APP_PASSWORD --body "$SMTP_APP_PASSWORD"
 gh secret set REPORT_EMAIL_TO --body "$REPORT_EMAIL_TO"
 ```
 
-Run and monitor a manual test:
+Manual execution remains available for weekly tests or explicit email delivery:
 
 ```bash
 gh workflow run scheduled-reports.yml -f report_type=daily
 gh run watch
 ```
 
-The workflow uploads SQLite and redacted report artifacts before sending email. If generation,
-readiness, or SMTP delivery fails, the workflow is marked failed while available diagnostics
-remain private in Actions artifacts.
+Relevant code/config pushes to `main` automatically run the live daily path and readiness gate,
+so routine validation does not require `workflow_dispatch`. Scheduled/manual runs upload SQLite
+and redacted report artifacts before sending email. If generation, readiness, or SMTP delivery
+fails, the workflow is marked failed while available diagnostics remain private in Actions
+artifacts.
 
 Codex Automation remains explicitly out of scope.

@@ -138,6 +138,11 @@ replaces the affected Macro or Risk Chair sentence with a neutral evidence-insuf
 before the final validator. It never adds an uncited change ref. The non-repair parser remains
 strict and rejects the same unsupported wording for diagnostics and tests.
 
+If the single scheduled free-tier request still falls back, the evidence-first report may be
+emailed without the AI committee only after every deterministic readiness gate passes. The
+fallback object contains provider metadata only; no failed or stale AI prose is rendered, and the
+email must state that its remaining market, quant, event, and observation content is deterministic.
+
 The compact source packet exposes this eligibility as `causal=true`. When no visible source has
 that flag, the prompt forbids `confirmed`, and the live parser downgrades unsupported
 `confirmed` claims before the final validator. The non-repair parser retains the same rule as a

@@ -363,6 +363,35 @@ def test_email_uses_watchlist_quant_stance_without_holdings() -> None:
     assert _effective_quant_stance({"symbol": "MSFT", "quant_stance": "watch"}) == "watch"
 
 
+def test_email_marks_controlled_synthesis_fallback_as_deterministic_only() -> None:
+    fallback_reason = "secret provider detail must not be rendered"
+    fallback = {
+        "provider": {
+            "name": "local",
+            "model": "no-investment-synthesis",
+            "live_api_enabled": False,
+            "fallback_reason": fallback_reason,
+        }
+    }
+    html = render_email_summary(
+        {
+            "report_type": "daily",
+            "report_date": "2026-07-10",
+            "market_overview": {"regime": "neutral", "signals": {}},
+            "tickers": [],
+            "source_catalog": [],
+            "investment_synthesis": fallback,
+            "synthesis": fallback,
+            "warnings": [],
+        }
+    )
+
+    assert "AI 委員會本次不可用" in html
+    assert "僅呈現已驗證資料" in html
+    assert "本信僅包含通過 readiness 的確定性研究內容" in html
+    assert fallback_reason not in html
+
+
 def test_spy_score_summary_omits_self_relative_strength() -> None:
     summary = _score_driver_summary(
         {

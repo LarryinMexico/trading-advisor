@@ -39,8 +39,11 @@ OpenAI paid API services are not part of this project.
 
 LLM synthesis is a post-processing layer over the deterministic report. It adds cited market,
 watchlist-risk, catalyst, and ticker opinions, but cannot overwrite market data, fundamentals,
-quant scores, quant stances, signal quality, source ids, or evidence attribution. Fallback output
-is retained for diagnostics but cannot pass email readiness.
+quant scores, quant stances, signal quality, source ids, or evidence attribution. A live
+evidence-first report may degrade to a deterministic-only email when the single free-tier LLM call
+falls back. The controlled fallback must contain provider diagnostics only; the email omits all AI
+opinions and labels the degradation explicitly. Fixture, freshness, coverage, fundamental,
+citation, and privacy failures remain blocking.
 
 LLM claim validation checks more than source-id existence. It enforces claim type, source type,
 same-symbol eligibility, and valid fundamental period. Market and macro sources may provide broad
@@ -109,9 +112,11 @@ with the latest earlier weekly report stored in SQLite, then renders JSON and HT
 ## Delivery flow
 
 Email delivery validates the generated report before opening an SMTP connection. A report must
-contain complete and fresh watchlist/core-market data, no fixtures, aligned fundamentals, live
-Groq synthesis without fallback, and only valid source citations. Gmail SMTP sends one
-self-contained Traditional Chinese HTML body with no attachments.
+contain complete and fresh watchlist/core-market data, no fixtures, aligned fundamentals, and only
+valid source citations. Valid live Groq synthesis is included when available. A controlled
+provider-only fallback may pass only for a required evidence-first report; LLM-specific citation
+checks are skipped because no AI claims are rendered. Gmail SMTP sends one self-contained
+Traditional Chinese HTML body with no attachments.
 
 Daily reports may retain missing, stale, or invalid fundamental metadata as diagnostics only when
 the report builder has quarantined its metrics and excluded its source from ticker evidence. Email

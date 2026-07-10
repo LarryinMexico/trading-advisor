@@ -125,6 +125,11 @@ Macro-only Risk Chair evidence is not ticker-specific role support.
 - `coverage`: deterministic coverage metadata when fallback synthesis is used
 - `provider`: provider name, model, live API status, and fallback reason
 
+For a controlled evidence-first LLM degradation, both `synthesis` and `investment_synthesis`
+contain only the same provider object with `name = local`,
+`model = no-investment-synthesis`, `live_api_enabled = false`, and a non-empty diagnostic
+`fallback_reason`. No committee claims from a failed response are retained or rendered.
+
 Weekly payloads also include:
 
 - `window_start`

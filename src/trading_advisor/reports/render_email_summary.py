@@ -33,6 +33,7 @@ def render_email_summary(payload: dict[str, object]) -> str:
         '<main class="email-page">\n'
         f"<h1>{escape(title)}</h1>\n"
         f"{_data_scope_note(payload, market, tickers)}\n"
+        f"{_synthesis_status_note(synthesis)}"
         f"{_calibration_section(payload)}"
         f"{_market_section(market, synthesis, sources)}"
         f"{_drivers_section(synthesis, sources)}"
@@ -98,6 +99,17 @@ def _calibration_section(payload: dict[str, object]) -> str:
         "<h2>信號校準</h2>"
         f"<p><strong>{escape(label)}</strong>：{escape(model)}。{escape(note)}</p>"
         "</section>"
+    )
+
+
+def _synthesis_status_note(synthesis: dict[str, object]) -> str:
+    provider = _dict(synthesis.get("provider"))
+    if provider.get("fallback_reason") in {None, ""}:
+        return ""
+    return (
+        '<section class="panel synthesis-degraded"><h2>AI 委員會本次不可用</h2>'
+        "<p>本次模型輸出未通過證據檢核；以下僅呈現已驗證資料、確定性市場摘要、"
+        "量化分數與研究觀察條件，不包含 AI 二階觀點。</p></section>"
     )
 
 
@@ -617,10 +629,10 @@ def _risk_section(
     ]
     lines.extend(f"<li>{escape(value)}</li>" for value in dict.fromkeys(warnings))
     provider = _dict(synthesis.get("provider"))
-    status = (
-        f"Groq {escape(str(provider.get('model', 'unknown')))}；"
-        f"fallback={'none' if provider.get('fallback_reason') in {None, ''} else 'blocked'}。"
-    )
+    if provider.get("fallback_reason") in {None, ""}:
+        status = f"Groq {escape(str(provider.get('model', 'unknown')))}；fallback=none。"
+    else:
+        status = "AI 委員會未使用；本信僅包含通過 readiness 的確定性研究內容。"
     return (
         '<section class="panel warnings"><h2>風險與資料品質</h2>'
         f"<ul>{''.join(lines) or '<li>未發現額外警示。</li>'}</ul>"
@@ -1209,6 +1221,10 @@ h3 {
 .calibration-insufficient,
 .calibration-unvalidated {
   border-color: #e9d08a;
+}
+.synthesis-degraded {
+  border-color: #e9d08a;
+  background: #fffaf0;
 }
 ul {
   margin: 0;

@@ -44,6 +44,54 @@ def test_fallback_report_is_not_ready(tmp_path: Path) -> None:
         )
 
 
+def test_evidence_first_report_allows_controlled_synthesis_fallback(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    fallback = {
+        "provider": {
+            "name": "local",
+            "model": "no-investment-synthesis",
+            "live_api_enabled": False,
+            "fallback_reason": "model output did not pass evidence validation",
+        }
+    }
+    payload["evidence_first_required"] = True
+    payload["investment_synthesis"] = fallback
+    payload["synthesis"] = fallback
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    validated = validate_report_for_email(
+        json_path=json_path,
+        html_path=html_path,
+        expected_report_type="daily",
+        expected_watchlist=["MSFT", "NVDA"],
+    )
+
+    assert validated["synthesis"] == fallback
+
+
+def test_evidence_first_report_rejects_fallback_with_stale_ai_content(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["evidence_first_required"] = True
+    payload["synthesis"]["provider"].update(
+        {
+            "name": "local",
+            "model": "no-investment-synthesis",
+            "live_api_enabled": False,
+            "fallback_reason": "provider unavailable",
+        }
+    )
+    payload["investment_synthesis"] = payload["synthesis"]
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="fallback"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
 def test_missing_report_file_is_not_ready(tmp_path: Path) -> None:
     with pytest.raises(ReportReadinessError, match="JSON report"):
         validate_report_for_email(

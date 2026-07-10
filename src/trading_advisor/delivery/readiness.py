@@ -34,14 +34,19 @@ def validate_report_for_email(
         raise ReportReadinessError(
             f"Report type {report_type!r} does not match {expected_report_type!r}"
         )
-    _validate_synthesis(payload)
+    validate_llm = _validate_synthesis(
+        payload,
+        allow_deterministic_fallback=(
+            _is_evidence_first(payload) and payload.get("evidence_first_required") is True
+        ),
+    )
     rows = _validate_watchlist(payload, expected_watchlist)
     if payload.get("live_data_required") is True and not _is_evidence_first(payload):
         raise ReportReadinessError("即時行情未能建立 evidence-first 報告")
     if payload.get("evidence_first_required") is True and not _is_evidence_first(payload):
         raise ReportReadinessError("報告缺少 evidence-first 研究資料")
     if _is_evidence_first(payload):
-        _validate_evidence_first(payload, rows)
+        _validate_evidence_first(payload, rows, validate_llm=validate_llm)
     if report_type == "daily":
         _validate_daily_evidence(rows)
     elif report_type == "weekly":
@@ -69,7 +74,11 @@ def _load_payload(path: Path) -> dict[str, object]:
     return payload
 
 
-def _validate_synthesis(payload: dict[str, object]) -> None:
+def _validate_synthesis(
+    payload: dict[str, object],
+    *,
+    allow_deterministic_fallback: bool,
+) -> bool:
     synthesis = payload.get("synthesis")
     if not isinstance(synthesis, dict):
         raise ReportReadinessError("Report synthesis is missing")
@@ -77,12 +86,34 @@ def _validate_synthesis(payload: dict[str, object]) -> None:
     if not isinstance(provider, dict):
         raise ReportReadinessError("Synthesis provider metadata is missing")
     if provider.get("fallback_reason") not in {None, ""}:
+        if allow_deterministic_fallback and _is_controlled_synthesis_fallback(payload, synthesis):
+            return False
         raise ReportReadinessError("Synthesis fallback report cannot be emailed")
     if provider.get("name") != "groq" or provider.get("live_api_enabled") is not True:
         raise ReportReadinessError("Synthesis must come from a live Groq provider")
     model = provider.get("model")
     if not isinstance(model, str) or not model.strip():
         raise ReportReadinessError("Synthesis model is missing")
+    return True
+
+
+def _is_controlled_synthesis_fallback(
+    payload: dict[str, object],
+    synthesis: dict[str, object],
+) -> bool:
+    investment_synthesis = payload.get("investment_synthesis")
+    provider = synthesis.get("provider")
+    reason = provider.get("fallback_reason") if isinstance(provider, dict) else None
+    return (
+        set(synthesis) == {"provider"}
+        and isinstance(investment_synthesis, dict)
+        and investment_synthesis == synthesis
+        and isinstance(reason, str)
+        and bool(reason.strip())
+        and provider.get("name") == "local"
+        and provider.get("model") == "no-investment-synthesis"
+        and provider.get("live_api_enabled") is False
+    )
 
 
 def _validate_watchlist(
@@ -165,11 +196,14 @@ def _is_evidence_first(payload: dict[str, object]) -> bool:
 def _validate_evidence_first(
     payload: dict[str, object],
     rows: list[dict[str, object]],
+    *,
+    validate_llm: bool,
 ) -> None:
     _validate_no_fixture_sources(payload)
     _validate_market_coverage(payload, rows)
-    _validate_llm_source_ids(payload)
-    _validate_llm_claim_eligibility(payload)
+    if validate_llm:
+        _validate_llm_source_ids(payload)
+        _validate_llm_claim_eligibility(payload)
     _validate_fundamental_periods(rows, report_date=str(payload.get("report_date", "")))
     _validate_no_portfolio_persistence(payload, rows)
 

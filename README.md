@@ -200,8 +200,9 @@ coverage, freshness, and agreement, not win probability.
 GitHub Actions runs:
 
 - CI on every pull request and push to `main`: Ruff, formatting, pytest, and sample report.
-- Live daily readiness validation after relevant code/config pushes to `main`, without email or
-  production state upload.
+- Live daily readiness validation and review email after relevant code/config pushes to `main`,
+  without production state upload. The first content-review stage uses Groq
+  `openai/gpt-oss-20b`; scheduled/manual delivery retains `openai/gpt-oss-120b`.
 - Daily: Monday-Friday at 08:00 Asia/Taipei.
 - Weekly: Saturday at 09:00 Asia/Taipei.
 

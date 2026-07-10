@@ -64,13 +64,8 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     )
     assert text.index("name: Upload SQLite state") < text.index("name: Send report email")
     assert text.index("name: Upload report artifact") < text.index("name: Send report email")
-    assert (
-        "name: Send report email\n        if: ${{ always() && github.event_name != 'push' }}"
-    ) in text
-    assert "name: Validate report readiness" in text
-    assert "--validate-only" in text
+    assert "name: Send report email\n        if: ${{ always() }}" in text
     assert 'select(.event != "push")' in text
-    assert text.index("name: Send report email") < text.index("name: Validate report readiness")
     assert "actions: read" in text
     assert "cancel-in-progress: ${{ github.event_name == 'push' }}" in text
 
@@ -108,7 +103,10 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     assert 'MAX_FINNHUB_REQUESTS_PER_RUN: "50"' in text
     assert 'MAX_FRED_REQUESTS_PER_RUN: "15"' in text
     assert 'MAX_SEC_REQUESTS_PER_RUN: "40"' in text
+    assert "github.event_name == 'push'" in text
+    assert "openai/gpt-oss-20b" in text
     assert "openai/gpt-oss-120b" in text
+    assert '--llm-model "${LLM_MODEL_REPORT}"' in text
 
 
 def test_scheduled_workflow_runs_daily_and_weekly_commands() -> None:

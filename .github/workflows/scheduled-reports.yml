@@ -50,7 +50,7 @@ jobs:
       MAX_FINNHUB_REQUESTS_PER_RUN: "50"
       MAX_FRED_REQUESTS_PER_RUN: "15"
       MAX_SEC_REQUESTS_PER_RUN: "40"
-      LLM_MODEL_REPORT: openai/gpt-oss-120b
+      LLM_MODEL_REPORT: ${{ github.event_name == 'push' && 'openai/gpt-oss-20b' || 'openai/gpt-oss-120b' }}
       TZ: Asia/Taipei
 
     steps:
@@ -203,14 +203,14 @@ jobs:
               --use-live-data \
               --use-llm \
               --llm-provider groq \
-              --llm-model openai/gpt-oss-120b \
+              --llm-model "${LLM_MODEL_REPORT}" \
               "${calibration_args[@]}"
           else
             uv run python scripts/run_weekly.py \
               --report-date "${report_date}" \
               --use-llm \
               --llm-provider groq \
-              --llm-model openai/gpt-oss-120b \
+              --llm-model "${LLM_MODEL_REPORT}" \
               "${calibration_args[@]}"
           fi
 
@@ -262,7 +262,7 @@ jobs:
           retention-days: 14
 
       - name: Send report email
-        if: ${{ always() && github.event_name != 'push' }}
+        if: ${{ always() }}
         env:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
@@ -275,15 +275,3 @@ jobs:
             --report-type "${report_type}" \
             --json-path "output/${report_date}-${report_type}-report.json" \
             --html-path "output/${report_date}-${report_type}-report.html"
-
-      - name: Validate report readiness
-        if: ${{ always() && github.event_name == 'push' }}
-        shell: bash
-        run: |
-          report_type="${{ steps.report.outputs.report_type }}"
-          report_date="${{ steps.report.outputs.report_date }}"
-          uv run python scripts/send_report_email.py \
-            --report-type "${report_type}" \
-            --json-path "output/${report_date}-${report_type}-report.json" \
-            --html-path "output/${report_date}-${report_type}-report.html" \
-            --validate-only

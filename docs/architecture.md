@@ -129,10 +129,11 @@ conclusions, then exits nonzero.
 
 GitHub Actions runs offline lint, tests, and sample-report generation for every pull request and
 push to `main`. A relevant push to `main` also runs the live daily pipeline and email-readiness
-gate automatically without sending email or publishing test SQLite state. Scheduled and manually
-dispatched runs restore the newest non-push state artifact, generate a report, upload state/report
-artifacts, and only then attempt email delivery. Generated databases and reports never enter Git
-history.
+gate automatically, then sends the resulting review email without publishing test SQLite state.
+During staged content review, push runs use Groq `openai/gpt-oss-20b`; scheduled and manually
+dispatched runs retain `openai/gpt-oss-120b`, restore the newest non-push state artifact, generate
+a report, upload state/report artifacts, and only then attempt email delivery. Generated databases
+and reports never enter Git history.
 
 ## Retrieval strategy
 

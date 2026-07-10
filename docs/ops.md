@@ -160,8 +160,11 @@ failed production gate sends a sanitized data-quality email and exits nonzero.
 - Monday-Friday 08:00 Asia/Taipei daily reports.
 - Saturday 09:00 Asia/Taipei weekly reports.
 - Manual `workflow_dispatch` for either report type.
-- Automatic live daily generation and readiness validation after relevant pushes to `main`.
-- Push validation does not send email or publish SQLite/calibration state artifacts.
+- Automatic live daily generation, readiness validation, and review email after relevant pushes
+  to `main`.
+- Push review runs use Groq `openai/gpt-oss-20b` during the first content-validation stage and do
+  not publish SQLite/calibration state artifacts. Scheduled/manual runs retain
+  `openai/gpt-oss-120b`.
 - SQLite state retention for 30 days.
 - JSON/HTML report artifact retention for 14 days.
 
@@ -188,10 +191,11 @@ gh workflow run scheduled-reports.yml -f report_type=daily
 gh run watch
 ```
 
-Relevant code/config pushes to `main` automatically run the live daily path and readiness gate,
-so routine validation does not require `workflow_dispatch`. Scheduled/manual runs upload SQLite
-and redacted report artifacts before sending email. If generation, readiness, or SMTP delivery
-fails, the workflow is marked failed while available diagnostics remain private in Actions
-artifacts.
+Relevant code/config pushes to `main` automatically run the live daily path, readiness gate, and
+review email, so routine validation does not require `workflow_dispatch`. After the small-model
+email is approved, change the push model to `openai/gpt-oss-120b` and push once more for the final
+content review. Scheduled/manual runs upload SQLite and redacted report artifacts before sending
+email. If generation, readiness, or SMTP delivery fails, the workflow is marked failed while
+available diagnostics remain private in Actions artifacts.
 
 Codex Automation remains explicitly out of scope.

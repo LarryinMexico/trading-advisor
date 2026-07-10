@@ -122,10 +122,35 @@ def test_evidence_first_weekly_requires_80_percent_valid_applicable_fundamentals
     payload["report_type"] = "weekly"
     payload["window_start"] = "2026-06-19"
     payload["window_end"] = "2026-06-25"
-    payload["tickers"][0]["asset_type"] = "equity"
-    payload["tickers"][0]["fundamental_status"] = "invalid"
-    payload["tickers"][1]["asset_type"] = "equity"
-    payload["tickers"][1]["fundamental_status"] = "valid"
+    payload["tickers"][0].update(
+        {
+            "asset_type": "equity",
+            "fundamental_period_end": "2026-03-31",
+            "fundamental_period_type": "ttm",
+            "fundamental_taxonomy": "us-gaap",
+            "fundamental_source_item_id": "fundamental-msft",
+            "fundamental_status": "invalid",
+            "fundamental_issues": ["missing fundamental provenance"],
+        }
+    )
+    payload["tickers"][1].update(
+        {
+            "asset_type": "equity",
+            "fundamentals": {"revenue_yoy_pct": 10.0},
+            "fundamental_period_end": "2026-03-31",
+            "fundamental_period_type": "ttm",
+            "fundamental_taxonomy": "us-gaap",
+            "fundamental_source_item_id": "fundamental-nvda",
+            "fundamental_status": "valid",
+            "fundamental_provenance": {
+                "revenue_yoy_pct": {
+                    "taxonomy": "us-gaap",
+                    "period_end": "2026-03-31",
+                    "source_item_id": "fundamental-nvda",
+                }
+            },
+        }
+    )
     json_path, html_path = _write_report(tmp_path, payload)
 
     with pytest.raises(ReportReadinessError, match="週報基本面覆蓋不足"):
@@ -303,6 +328,90 @@ def test_evidence_first_daily_recomputes_stale_fundamental_age(tmp_path: Path) -
         )
 
 
+def test_evidence_first_daily_allows_quarantined_invalid_fundamentals(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["tickers"][0].update(
+        {
+            "fundamental_period_end": "2026-04-26",
+            "fundamental_period_type": "ttm",
+            "fundamental_taxonomy": "us-gaap",
+            "fundamental_source_item_id": "sec-nvda-old",
+            "fundamental_status": "invalid",
+            "fundamental_issues": ["missing fundamental provenance"],
+        }
+    )
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    validated = validate_report_for_email(
+        json_path=json_path,
+        html_path=html_path,
+        expected_report_type="daily",
+        expected_watchlist=["MSFT", "NVDA"],
+    )
+
+    assert validated["tickers"][0]["fundamentals"] == {}
+    assert validated["tickers"][0]["fundamental_status"] == "invalid"
+
+
+def test_evidence_first_daily_allows_quarantined_stale_fundamentals(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["tickers"][0].update(
+        {
+            "fundamental_period_end": "2018-12-31",
+            "fundamental_period_type": "annual",
+            "fundamental_taxonomy": "us-gaap",
+            "fundamental_source_item_id": "sec-msft-old",
+            "fundamental_is_stale": True,
+            "fundamental_status": "stale",
+            "fundamental_issues": ["fundamental period is stale"],
+            "fundamental_provenance": {
+                "revenue_yoy_pct": {
+                    "taxonomy": "us-gaap",
+                    "period_end": "2018-12-31",
+                    "source_item_id": "sec-msft-old",
+                }
+            },
+        }
+    )
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    validated = validate_report_for_email(
+        json_path=json_path,
+        html_path=html_path,
+        expected_report_type="daily",
+        expected_watchlist=["MSFT", "NVDA"],
+    )
+
+    assert validated["tickers"][0]["fundamentals"] == {}
+    assert validated["tickers"][0]["fundamental_status"] == "stale"
+
+
+def test_evidence_first_daily_rejects_unquarantined_invalid_fundamentals(
+    tmp_path: Path,
+) -> None:
+    payload = _evidence_payload()
+    payload["tickers"][0].update(
+        {
+            "fundamentals": {"revenue_yoy_pct": 10.0},
+            "fundamental_period_end": "2026-04-26",
+            "fundamental_period_type": "ttm",
+            "fundamental_taxonomy": "us-gaap",
+            "fundamental_source_item_id": "sec-nvda-old",
+            "fundamental_status": "invalid",
+            "fundamental_issues": ["missing fundamental provenance"],
+        }
+    )
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="未隔離"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+
 def test_evidence_first_daily_rejects_fixture_and_portfolio_persistence(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["source_catalog"][0]["provider"] = "local-fixture"
@@ -400,6 +509,15 @@ def _evidence_payload() -> dict[str, object]:
                     "return_1d_pct": 1.0,
                 },
                 "evidence_sources": [{"source_id": "market-msft", "provider": "twelve-data"}],
+                "fundamentals": {},
+                "fundamental_period_end": None,
+                "fundamental_period_type": "unavailable",
+                "fundamental_taxonomy": None,
+                "fundamental_source_item_id": None,
+                "fundamental_is_stale": False,
+                "fundamental_status": "missing",
+                "fundamental_issues": [],
+                "fundamental_provenance": {},
             }
             for symbol in ["MSFT", "NVDA"]
         ],

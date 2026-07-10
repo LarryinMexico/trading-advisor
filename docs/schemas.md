@@ -164,7 +164,9 @@ Each ticker row must include:
 - `fundamental_status`: `valid`, `missing`, `stale`, `invalid`, or `not_applicable`
 - `fundamental_is_stale`, `fundamental_issues`, and field-level fundamental provenance. Report
   generation and email readiness recompute freshness from `report_date - fundamental_period_end`
-  instead of trusting the persisted stale flag alone.
+  instead of trusting the persisted stale flag alone. Missing, stale, and invalid snapshots may
+  remain as diagnostics only when `fundamentals` is empty and the corresponding source is excluded
+  from ticker evidence; readiness rejects status mismatches or unquarantined metrics.
 - `trigger_condition` and `invalidation_condition`
 
 Daily email rendering separates report generation time from market and macro data as-of dates.

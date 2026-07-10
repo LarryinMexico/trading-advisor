@@ -4,7 +4,10 @@ import json
 from datetime import date, timedelta
 from pathlib import Path
 
-from trading_advisor.analytics.fundamental_validation import validate_fundamental_fields
+from trading_advisor.analytics.fundamental_validation import (
+    VALID_FUNDAMENTAL_STATUSES,
+    validate_fundamental_fields,
+)
 from trading_advisor.llm.investment_synthesis import (
     build_evidence_index,
     validate_investment_claims,
@@ -261,13 +264,20 @@ def _validate_fundamental_periods(
 ) -> None:
     allowed = {None, "", "ttm", "annual", "unavailable"}
     for row in rows:
+        symbol = str(row.get("symbol", "unknown"))
+        status = str(row.get("fundamental_status") or "").strip().lower()
+        fundamentals = row.get("fundamentals")
+        if status not in VALID_FUNDAMENTAL_STATUSES or not isinstance(fundamentals, dict):
+            raise ReportReadinessError(f"財務期間對齊失敗：{symbol}")
         if row.get("fundamental_period_type") not in allowed:
-            raise ReportReadinessError("財務期間對齊失敗")
-        if row.get("fundamental_is_stale") is True:
-            raise ReportReadinessError("財務資料已過期")
+            raise ReportReadinessError(f"財務期間對齊失敗：{symbol}")
         period_end = row.get("fundamental_period_end")
         period_type = row.get("fundamental_period_type")
         if period_end in {None, ""} and period_type in {None, "", "unavailable"}:
+            if status not in {"missing", "not_applicable"} or fundamentals:
+                raise ReportReadinessError(f"財務期間對齊失敗：{symbol}")
+            if row.get("fundamental_is_stale") is True:
+                raise ReportReadinessError(f"財務資料已過期：{symbol}")
             continue
         validation = validate_fundamental_fields(
             period_end=period_end,
@@ -278,10 +288,14 @@ def _validate_fundamental_periods(
             report_date=report_date,
             persisted_is_stale=False,
         )
-        if validation.is_stale:
-            raise ReportReadinessError("財務資料已過期")
-        if not validation.is_valid:
-            raise ReportReadinessError("財務期間對齊失敗")
+        if validation.status != status:
+            if validation.is_stale or row.get("fundamental_is_stale") is True:
+                raise ReportReadinessError(f"財務資料已過期：{symbol}")
+            raise ReportReadinessError(f"財務期間對齊失敗：{symbol}")
+        if bool(row.get("fundamental_is_stale")) != validation.is_stale:
+            raise ReportReadinessError(f"財務資料已過期：{symbol}")
+        if not validation.is_valid and fundamentals:
+            raise ReportReadinessError(f"無效財務資料未隔離：{symbol}")
 
 
 def _validate_llm_claim_eligibility(payload: dict[str, object]) -> None:

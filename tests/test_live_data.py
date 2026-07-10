@@ -45,13 +45,37 @@ def test_sec_fundamental_snapshot_cache_expires_after_seven_days() -> None:
         period_type="ttm",
         taxonomy="us-gaap",
         currency="USD",
-        metrics={},
-        source_item_id=None,
+        metrics={"revenue_ttm": 100.0},
+        source_item_id="sec-msft-facts",
         created_at="2026-07-01T08:00:00+08:00",
+        metric_provenance={
+            "revenue_ttm": {
+                "taxonomy": "us-gaap",
+                "period_end": "2026-03-31",
+                "source_item_id": "sec-msft-facts",
+            }
+        },
     )
 
     assert _snapshot_is_fresh(snapshot, report_date="2026-07-08") is True
     assert _snapshot_is_fresh(snapshot, report_date="2026-07-09") is False
+
+
+def test_invalid_sec_snapshot_is_never_a_valid_cache_hit() -> None:
+    snapshot = FundamentalSnapshot(
+        id="fundamental-nvda-2026-04-26",
+        symbol="NVDA",
+        period_end="2026-04-26",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 100.0},
+        source_item_id="sec-nvda-old",
+        created_at="2026-07-08T08:00:00+08:00",
+        metric_provenance={},
+    )
+
+    assert _snapshot_is_fresh(snapshot, report_date="2026-07-08") is False
 
 
 def test_stale_sec_snapshot_is_never_a_valid_cache_hit() -> None:

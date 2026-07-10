@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from trading_advisor.analytics.fundamental_validation import validate_fundamental_snapshot
 from trading_advisor.analytics.fundamentals import enrich_snapshot_valuation
 from trading_advisor.collectors.bls import parse_bls_calendar, request_bls_calendar
 from trading_advisor.collectors.finnhub import (
@@ -491,7 +492,13 @@ def _snapshot_is_fresh(
     report_date: str,
     ttl_days: int = 7,
 ) -> bool:
-    if snapshot is None or snapshot.is_stale:
+    if (
+        snapshot is None
+        or not validate_fundamental_snapshot(
+            snapshot,
+            report_date=report_date,
+        ).is_valid
+    ):
         return False
     try:
         created = datetime.fromisoformat(snapshot.created_at.replace("Z", "+00:00")).date()

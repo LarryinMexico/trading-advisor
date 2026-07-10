@@ -126,7 +126,17 @@ def _ticker_row(
         not_applicable=asset_type == "etf",
     )
     usable_fundamental = fundamental if fundamental and fundamental_validation.is_valid else None
-    matches = select_evidence_for_symbol(symbol, items, max_direct=5, max_market_context=3)
+    eligible_items = [
+        item
+        for item in items
+        if item.source_type != "fundamentals" or item.raw.get("period_valid") is True
+    ]
+    matches = select_evidence_for_symbol(
+        symbol,
+        eligible_items,
+        max_direct=5,
+        max_market_context=3,
+    )
     source_ids = [match.source_item.id for match in matches]
     evidence = [match.source_item.summary for match in matches]
     non_market_direct = [

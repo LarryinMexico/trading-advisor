@@ -84,7 +84,8 @@ The BLS calendar uses the official downloadable ICS endpoint and reuses the conf
 
 SEC submissions and companyfacts are independent requests. ETF routing skips companyfacts;
 eligible equities/ADRs use US-GAAP or IFRS period-aligned snapshots. Companyfacts snapshots use
-a seven-day cache while submissions remain daily. A filing metadata event is neutral until
+a seven-day cache only while the cached snapshot still passes period, provenance, and freshness
+validation; submissions remain daily. A filing metadata event is neutral until
 supported by extracted facts or another directional source. The latest 10-Q, 10-K, or 20-F
 period-of-report anchors tag selection. Duration facts must match that fiscal period and unit;
 instant facts must match the same period end. Stale snapshots remain diagnostic records but do not
@@ -108,6 +109,11 @@ Email delivery validates the generated report before opening an SMTP connection.
 contain complete and fresh watchlist/core-market data, no fixtures, aligned fundamentals, live
 Groq synthesis without fallback, and only valid source citations. Gmail SMTP sends one
 self-contained Traditional Chinese HTML body with no attachments.
+
+Daily reports may retain missing, stale, or invalid fundamental metadata as diagnostics only when
+the report builder has quarantined its metrics and excluded its source from ticker evidence. Email
+readiness recomputes the status and rejects mismatches or leaked metrics. Weekly reports additionally
+require at least 80% valid fundamental coverage across applicable equity and ADR rows.
 
 The delivery path does not accept holdings, quantities, cost basis, market value, or P&L. A
 critical readiness failure sends a sanitized data-quality email without stances or investment

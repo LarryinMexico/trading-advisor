@@ -121,9 +121,22 @@ def test_stale_fundamentals_do_not_increase_coverage_or_strategic_score() -> Non
         created_at="2026-07-01T08:00:00+08:00",
         is_stale=True,
     )
+    stale_item = SourceItem(
+        id="sec-nvda-old",
+        source_type="fundamentals",
+        provider="sec",
+        external_id="companyfacts:nvda:2018-12-31",
+        url="https://data.sec.gov/example",
+        title="NVDA stale company facts",
+        published_at="2018-12-31",
+        fetched_at="2026-07-01T08:00:00+08:00",
+        summary="NVDA stale company facts.",
+        symbols=("NVDA",),
+        raw={"period_valid": False},
+    )
 
     payload = build_evidence_first_payload(
-        items=[],
+        items=[stale_item],
         bars_by_symbol=bars,
         fundamentals_by_symbol={"NVDA": stale},
         watchlist=["NVDA"],
@@ -136,6 +149,8 @@ def test_stale_fundamentals_do_not_increase_coverage_or_strategic_score() -> Non
     row = payload["tickers"][0]
     assert row["coverage"] == 0.8
     assert row["fundamental_is_stale"] is True
+    assert "sec-nvda-old" not in row["source_ids"]
+    assert any(source["id"] == "sec-nvda-old" for source in payload["source_catalog"])
     assert row["strategic_score_dimensions"]["growth"] == 0.0
 
 

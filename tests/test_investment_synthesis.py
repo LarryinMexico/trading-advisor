@@ -465,6 +465,9 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
 
     schema = captured["schema"]
     assert "enum" not in _causality_schema(schema)
+    market_view = schema["properties"]["market_view"]
+    assert "regime" not in market_view["properties"]
+    assert "regime" not in market_view["required"]
     catalyst_claim = schema["properties"]["catalysts"]["items"]["properties"]["claim_type"]
     focus_symbol = schema["properties"]["focus_tickers"]["items"]["properties"]["symbol"]
     assert "enum" not in catalyst_claim
@@ -489,6 +492,32 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
         == 3
     )
     assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
+
+
+def test_live_synthesis_derives_missing_market_regime(monkeypatch) -> None:
+    response = _valid_response()
+    response["market_view"].pop("regime")
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["market_view"]["regime"] == "neutral"
 
 
 def test_live_synthesis_ignores_model_source_ids_and_derives_them_from_refs(monkeypatch) -> None:

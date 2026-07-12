@@ -277,8 +277,15 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
     defs = schema.get("$defs")
     if not isinstance(properties, dict) or not isinstance(defs, dict):
         raise RuntimeError("investment synthesis schema is invalid")
-    market_view = _schema_properties(properties["market_view"])
-    _relax_string_enum(market_view["regime"], max_length=16)
+    market_view_schema = properties["market_view"]
+    market_view = _schema_properties(market_view_schema)
+    market_view.pop("regime", None)
+    market_required = (
+        market_view_schema.get("required") if isinstance(market_view_schema, dict) else None
+    )
+    if not isinstance(market_required, list):
+        raise RuntimeError("investment synthesis market view required schema is invalid")
+    market_view_schema["required"] = [field for field in market_required if field != "regime"]
     market_driver = _schema_properties(_schema_items(properties["market_drivers"]))
     for field in ("market_drivers", "focus_tickers", "catalysts", "risk_summary"):
         array_schema = properties.get(field)

@@ -94,6 +94,11 @@ Live daily/weekly reports use a Groq strict-shape JSON Schema. The response cont
 - `catalysts`: at most two dated cited events
 - `risk_summary`: at most two cited risks
 
+The final normalized `market_view.regime` is Python-owned because it duplicates the deterministic
+market-regime calculation. The live-provider transport schema omits this one field so a weaker
+model cannot fail server-side validation by leaving a redundant enum blank; Python restores
+`neutral` before final contract validation.
+
 Supported judgments require prompt-local evidence refs. Python derives their source ids from the
 evidence index, rejects any supplied mismatch, and then validates the ids against the deterministic
 `source_catalog`. Missing, invented, cross-symbol, stale, or role-ineligible references reject the

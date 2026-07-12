@@ -472,6 +472,8 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
     assert "enum" not in schema["$defs"]["evidence_refs"]["items"]
     assert "enum" not in schema["$defs"]["source_id"]
     assert schema["$defs"]["source_ids"]["minItems"] == 0
+    assert schema["$defs"]["source_ids"]["maxItems"] == 6
+    assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["source_ids"]["maxItems"] == 3
     assert (
         schema["properties"]["focus_tickers"]["items"]["properties"]["analyst_views"]["maxItems"]
         == 6
@@ -483,6 +485,41 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
         == 3
     )
     assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
+
+
+def test_live_synthesis_trims_repairable_source_id_overflow(monkeypatch) -> None:
+    response = _valid_response()
+    response["watchlist_view"]["source_ids"] = [
+        "news-nvda",
+        "market-spy",
+        "market-nvda",
+        "news-nvda",
+    ]
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["watchlist_view"]["source_ids"] == [
+        "news-nvda",
+        "market-spy",
+        "market-nvda",
+    ]
 
 
 def test_live_synthesis_repairs_invalid_analyst_role_without_fallback(monkeypatch) -> None:

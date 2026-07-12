@@ -136,7 +136,9 @@ replaced with an explicit technical-evidence abstention before rendering.
 The live-provider transport schema may accept up to six repairable `analyst_views` so a weaker
 model cannot fail at Groq's server-side schema gate merely by repeating committee roles. Python
 then normalizes aliases, removes unsupported or duplicate roles, and enforces the canonical maximum
-of three (`technical`, `fundamental`, `news_event`) before readiness.
+of three (`technical`, `fundamental`, `news_event`) before readiness. The same transport boundary
+accepts up to six source ids, then deduplicates and trims every returned `source_ids` list to the
+canonical maximum of three before claim validation.
 
 Unverified statements are omitted or downgraded to observations. Only a source with
 `event_date >= report_date` may be called a catalyst, and deterministic `upcoming_events` remain

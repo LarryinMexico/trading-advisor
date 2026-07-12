@@ -313,6 +313,7 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
     if not isinstance(source_ids, dict):
         raise RuntimeError("investment synthesis source_ids schema is invalid")
     source_ids["minItems"] = 0
+    source_ids["maxItems"] = 6
 
 
 def _schema_properties(schema: object) -> dict[str, object]:
@@ -879,6 +880,19 @@ def _repair_invalid_model_sections(
     )
     _drop_invalid_catalysts(payload, sources=sources, evidence_index=evidence_index)
     _drop_invalid_risks(payload, sources=sources)
+    _trim_source_ids(payload)
+
+
+def _trim_source_ids(value: object) -> None:
+    if isinstance(value, dict):
+        source_ids = value.get("source_ids")
+        if isinstance(source_ids, list):
+            value["source_ids"] = list(dict.fromkeys(str(item) for item in source_ids))[:3]
+        for child in value.values():
+            _trim_source_ids(child)
+    elif isinstance(value, list):
+        for child in value:
+            _trim_source_ids(child)
 
 
 def _strip_model_supplied_derived_fields(value: object) -> None:

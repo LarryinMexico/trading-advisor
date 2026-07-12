@@ -288,6 +288,10 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
     focus_ticker = _schema_properties(_schema_items(properties["focus_tickers"]))
     _relax_string_enum(focus_ticker["symbol"], max_length=12)
     _relax_string_enum(focus_ticker["ai_stance"], max_length=12)
+    analyst_views = focus_ticker.get("analyst_views")
+    if not isinstance(analyst_views, dict):
+        raise RuntimeError("investment synthesis analyst views schema is invalid")
+    analyst_views["maxItems"] = 6
     role_view = _schema_properties(defs["role_view"])
     _relax_string_enum(role_view["role"], max_length=24)
     _relax_string_enum(role_view["status"], max_length=24)

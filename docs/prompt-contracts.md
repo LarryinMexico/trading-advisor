@@ -133,6 +133,11 @@ ref, and every ticker named in the prose requires a cited technical ref for that
 cannot support return, trend, momentum, or relative-strength statements. Invalid live text is
 replaced with an explicit technical-evidence abstention before rendering.
 
+The live-provider transport schema may accept up to six repairable `analyst_views` so a weaker
+model cannot fail at Groq's server-side schema gate merely by repeating committee roles. Python
+then normalizes aliases, removes unsupported or duplicate roles, and enforces the canonical maximum
+of three (`technical`, `fundamental`, `news_event`) before readiness.
+
 Unverified statements are omitted or downgraded to observations. Only a source with
 `event_date >= report_date` may be called a catalyst, and deterministic `upcoming_events` remain
 the source of truth for the next-seven-day event section. VIX level and direction are separate

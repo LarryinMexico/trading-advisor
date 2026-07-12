@@ -472,6 +472,16 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
     assert "enum" not in schema["$defs"]["evidence_refs"]["items"]
     assert "enum" not in schema["$defs"]["source_id"]
     assert schema["$defs"]["source_ids"]["minItems"] == 0
+    assert (
+        schema["properties"]["focus_tickers"]["items"]["properties"]["analyst_views"]["maxItems"]
+        == 6
+    )
+    assert (
+        INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["items"]["properties"][
+            "analyst_views"
+        ]["maxItems"]
+        == 3
+    )
     assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
 
 

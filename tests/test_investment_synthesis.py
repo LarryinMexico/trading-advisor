@@ -474,6 +474,10 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
     assert schema["$defs"]["source_ids"]["minItems"] == 0
     assert schema["$defs"]["source_ids"]["maxItems"] == 6
     assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["source_ids"]["maxItems"] == 3
+    assert schema["$defs"]["evidence_refs"]["maxItems"] == 8
+    assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["evidence_refs"]["maxItems"] == 5
+    for field in ("market_drivers", "focus_tickers", "catalysts", "risk_summary"):
+        assert schema["properties"][field]["maxItems"] == 6
     assert (
         schema["properties"]["focus_tickers"]["items"]["properties"]["analyst_views"]["maxItems"]
         == 6
@@ -489,6 +493,14 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
 
 def test_live_synthesis_ignores_model_source_ids_and_derives_them_from_refs(monkeypatch) -> None:
     response = _valid_response()
+    response["market_view"]["evidence_refs"] = [
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+    ]
     response["watchlist_view"]["source_ids"] = [
         "news-nvda",
         "market-spy",
@@ -516,6 +528,10 @@ def test_live_synthesis_ignores_model_source_ids_and_derives_them_from_refs(monk
     synthesis = payload["investment_synthesis"]
     assert synthesis["provider"]["fallback_reason"] is None
     assert synthesis["watchlist_view"]["source_ids"] == ["news-nvda"]
+    assert synthesis["market_view"]["evidence_refs"] == [
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+    ]
 
 
 def test_live_synthesis_repairs_invalid_analyst_role_without_fallback(monkeypatch) -> None:

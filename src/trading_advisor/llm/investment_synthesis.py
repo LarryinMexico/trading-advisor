@@ -280,6 +280,11 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
     market_view = _schema_properties(properties["market_view"])
     _relax_string_enum(market_view["regime"], max_length=16)
     market_driver = _schema_properties(_schema_items(properties["market_drivers"]))
+    for field in ("market_drivers", "focus_tickers", "catalysts", "risk_summary"):
+        array_schema = properties.get(field)
+        if not isinstance(array_schema, dict):
+            raise RuntimeError(f"investment synthesis {field} schema is invalid")
+        array_schema["maxItems"] = 6
     _relax_string_enum(market_driver["claim_type"], max_length=24)
     _relax_string_enum(market_driver["causality"], max_length=24)
     watchlist_view = _schema_properties(properties["watchlist_view"])
@@ -309,6 +314,7 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
     if not isinstance(evidence_items, dict):
         raise RuntimeError("investment synthesis evidence_refs schema is invalid")
     evidence_items.pop("enum", None)
+    evidence_refs["maxItems"] = 8
     source_ids = defs.get("source_ids")
     if not isinstance(source_ids, dict):
         raise RuntimeError("investment synthesis source_ids schema is invalid")
@@ -769,6 +775,7 @@ def parse_investment_synthesis(
         raise ValueError("investment synthesis fields do not match the required schema")
     if repair_invalid_analyst_views:
         _strip_model_supplied_derived_fields(payload)
+        _trim_evidence_refs(payload)
     _derive_source_ids(payload, evidence_index=evidence_index or {})
     _attach_deterministic_facts(payload, evidence_index=evidence_index or {})
     if repair_invalid_analyst_views:
@@ -872,7 +879,7 @@ def _repair_invalid_model_sections(
             item["risk_chair"] = replacement
             item["ai_stance"] = "watch"
         repaired_focus.append(item)
-    payload["focus_tickers"] = repaired_focus
+    payload["focus_tickers"] = repaired_focus[:3]
     _repair_market_drivers(
         payload,
         sources=sources,
@@ -894,6 +901,18 @@ def _trim_source_ids(value: object) -> None:
     elif isinstance(value, list):
         for child in value:
             _trim_source_ids(child)
+
+
+def _trim_evidence_refs(value: object) -> None:
+    if isinstance(value, dict):
+        refs = value.get("evidence_refs")
+        if isinstance(refs, list):
+            value["evidence_refs"] = list(dict.fromkeys(str(item) for item in refs))[:5]
+        for child in value.values():
+            _trim_evidence_refs(child)
+    elif isinstance(value, list):
+        for child in value:
+            _trim_evidence_refs(child)
 
 
 def _strip_model_supplied_derived_fields(value: object) -> None:
@@ -1226,7 +1245,7 @@ def _repair_market_drivers(
         except (AssertionError, KeyError, TypeError, ValueError):
             continue
         kept.append(driver)
-    payload["market_drivers"] = kept
+    payload["market_drivers"] = kept[:2]
 
 
 def _drop_invalid_catalysts(
@@ -1259,7 +1278,7 @@ def _drop_invalid_catalysts(
         except (AssertionError, KeyError, TypeError, ValueError):
             continue
         kept.append(catalyst)
-    payload["catalysts"] = kept
+    payload["catalysts"] = kept[:2]
 
 
 def _drop_invalid_risks(
@@ -1281,7 +1300,7 @@ def _drop_invalid_risks(
         except (AssertionError, KeyError, TypeError, ValueError):
             continue
         kept.append(risk)
-    payload["risk_summary"] = kept
+    payload["risk_summary"] = kept[:2]
 
 
 def _derive_source_ids(

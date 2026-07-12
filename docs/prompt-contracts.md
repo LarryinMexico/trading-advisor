@@ -139,6 +139,9 @@ then normalizes aliases, removes unsupported or duplicate roles, and enforces th
 of three (`technical`, `fundamental`, `news_event`) before readiness. Models never emit raw
 `source_ids`: every AI section, including watchlist and risk summaries, cites `evidence_refs`, and
 Python derives, deduplicates, and trims the underlying source ids before claim validation.
+Other repairable transport arrays allow bounded overflow as well. Before any evidence derivation,
+Python deduplicates and caps evidence refs at five, then enforces the canonical output limits of
+three focus tickers and two drivers, catalysts, and risks.
 
 Unverified statements are omitted or downgraded to observations. Only a source with
 `event_date >= report_date` may be called a catalyst, and deterministic `upcoming_events` remain

@@ -487,7 +487,7 @@ def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> 
     assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
 
 
-def test_live_synthesis_trims_repairable_source_id_overflow(monkeypatch) -> None:
+def test_live_synthesis_ignores_model_source_ids_and_derives_them_from_refs(monkeypatch) -> None:
     response = _valid_response()
     response["watchlist_view"]["source_ids"] = [
         "news-nvda",
@@ -515,11 +515,7 @@ def test_live_synthesis_trims_repairable_source_id_overflow(monkeypatch) -> None
 
     synthesis = payload["investment_synthesis"]
     assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["watchlist_view"]["source_ids"] == [
-        "news-nvda",
-        "market-spy",
-        "market-nvda",
-    ]
+    assert synthesis["watchlist_view"]["source_ids"] == ["news-nvda"]
 
 
 def test_live_synthesis_repairs_invalid_analyst_role_without_fallback(monkeypatch) -> None:
@@ -1247,14 +1243,23 @@ def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
 
 def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
     response = _valid_response()
-    response["watchlist_view"]["source_ids"] = ["filing-tlt"]
+    response["watchlist_view"]["evidence_refs"] = ["source:filing-tlt"]
+    evidence = _evidence_index()
+    evidence["source:filing-tlt"] = {
+        "symbol": "TLT",
+        "roles": ["risk_chair"],
+        "source_ids": ["filing-tlt"],
+        "observation_only": False,
+        "value": "TLT filing",
+        "comparator": None,
+    }
 
     with pytest.raises(ValueError, match="claim source is not eligible"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "market-nvda", "news-nvda", "filing-tlt"},
             valid_symbols={"NVDA"},
-            evidence_index=_evidence_index(),
+            evidence_index=evidence,
             source_catalog=[
                 {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
                 {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
@@ -1795,7 +1800,7 @@ def _valid_response() -> dict[str, object]:
             "claim_type": "risk",
             "summary": "觀察清單風險集中於科技與成長因子。",
             "risk_level": "medium",
-            "source_ids": ["news-nvda"],
+            "evidence_refs": ["source:news-nvda"],
         },
         "focus_tickers": [
             {
@@ -1847,7 +1852,7 @@ def _valid_response() -> dict[str, object]:
                 "risk": "利率上升可能壓縮成長股估值。",
                 "claim_type": "risk",
                 "severity": "high",
-                "source_ids": ["market-spy"],
+                "evidence_refs": ["technical:SPY:return_20d"],
             }
         ],
     }

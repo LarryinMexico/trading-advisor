@@ -121,9 +121,9 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                 "summary": NARRATIVE,
                 "claim_type": {"type": "string", "enum": ["risk"]},
                 "risk_level": {"type": "string", "enum": ["low", "medium", "high"]},
-                "source_ids": SOURCE_IDS_REF,
+                "evidence_refs": EVIDENCE_REFS_REF,
             },
-            "required": ["summary", "claim_type", "risk_level", "source_ids"],
+            "required": ["summary", "claim_type", "risk_level", "evidence_refs"],
             "additionalProperties": False,
         },
         "focus_tickers": {
@@ -202,9 +202,9 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
                     "risk": NARRATIVE,
                     "claim_type": {"type": "string", "enum": ["risk"]},
                     "severity": {"type": "string", "enum": ["low", "medium", "high"]},
-                    "source_ids": SOURCE_IDS_REF,
+                    "evidence_refs": EVIDENCE_REFS_REF,
                 },
-                "required": ["risk", "claim_type", "severity", "source_ids"],
+                "required": ["risk", "claim_type", "severity", "evidence_refs"],
                 "additionalProperties": False,
             },
         },
@@ -578,7 +578,7 @@ def build_investment_prompt(
         "Quant/Technical Analyst, Fundamental Analyst, News/Event Analyst, Bull Researcher, "
         "Bear Researcher, Risk Chair. Return conclusions only, never chain-of-thought. "
         "Use a growth-balanced risk preference and 以繁體中文輸出. "
-        "Use only supplied evidence refs and source_ids; invent no facts, numbers, events, "
+        "Use only supplied evidence refs; invent no facts, numbers, events, "
         "or causality. "
         "Container types are mandatory: market_view={}, market_drivers=[], watchlist_view={}, "
         "focus_tickers=[], catalysts=[], risk_summary=[]. watchlist_view is exactly one object, "
@@ -597,7 +597,8 @@ def build_investment_prompt(
         "Quant stance is immutable; ai_stance is an independent second opinion. "
         "Every ticker analyst, bull, bear, and chair view must cite evidence for the same symbol; "
         "SPY or macro context alone never supports a ticker view. Python derives source_ids from "
-        "evidence_refs, so do not output source_ids where evidence_refs exists. "
+        "evidence_refs. Every AI claim, including watchlist_view and risk_summary, must use "
+        "evidence_refs and must never output source_ids. "
         "Role-ref matrix: Technical only technical:{symbol}:*; Fundamental only "
         "fundamental:{symbol}:*; News/Event only confirmed same-symbol source:* with obs absent; "
         "Bull/Bear may combine same-symbol technical, fundamental, or confirmed news refs. "

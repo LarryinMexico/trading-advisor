@@ -4,11 +4,36 @@ import pytest
 
 import trading_advisor.pipelines.daily_report as daily_report
 from trading_advisor.collectors.sec import SecSourceResult
+from trading_advisor.delivery.readiness import ReportReadinessError
 from trading_advisor.models import SourceItem
 from trading_advisor.pipelines.daily_report import run_daily_report
 from trading_advisor.settings import load_symbol_config
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_failed_weekly_readiness_omits_strategic_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload: dict[str, object] = {"tickers": [{"symbol": "NVDA"}], "warnings": []}
+    weekly = {
+        "report_type": "weekly",
+        "report_date": "2026-07-11",
+        "tickers": [{"symbol": "NVDA", "quant_stance": "buy"}],
+    }
+
+    def reject(*args: object, **kwargs: object) -> None:
+        raise ReportReadinessError("週報基本面覆蓋不足")
+
+    monkeypatch.setattr(daily_report, "validate_report_payload_for_email", reject)
+    daily_report._add_latest_weekly_stances(payload, weekly)
+
+    row = payload["tickers"][0]
+    assert row["latest_weekly_stance"] is None
+    assert row["latest_weekly_report_date"] is None
+    assert payload["warnings"] == [
+        "Latest weekly report did not pass readiness; strategic context omitted."
+    ]
 
 
 def test_daily_report_pipeline_uses_config_watchlist(tmp_path: Path) -> None:

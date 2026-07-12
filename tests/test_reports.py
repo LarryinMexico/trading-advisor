@@ -433,6 +433,8 @@ def test_email_renders_rule_labels_strategic_date_and_quality_components() -> No
                     "confidence": 0.8,
                     "quality_components": {
                         "coverage": 0.9,
+                        "confirmed_event_coverage": 0.0,
+                        "fundamental_status": "valid",
                         "freshness": 1.0,
                         "signal_agreement": 0.75,
                     },
@@ -446,8 +448,9 @@ def test_email_renders_rule_labels_strategic_date_and_quality_components() -> No
     )
 
     assert "Tactical 規則 Buy / Strategic 規則 Buy（截至 2026-07-04）" in html
-    assert "資料／訊號高 80%" in html
-    assert "覆蓋 90% / 新鮮 100% / 方向一致 75%" in html
+    assert "資料／訊號 80%" in html
+    assert "資料完整 90% / 新鮮 100% / 因子一致 75%" in html
+    assert "基本面 有效 / 事件 無方向證據" in html
 
 
 def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() -> None:

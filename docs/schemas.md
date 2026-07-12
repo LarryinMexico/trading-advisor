@@ -162,8 +162,11 @@ Each ticker row must include:
   mirrors `buy`/`sell`/`watch`; when `unvalidated` or `insufficient`, it uses
   `rule_buy`/`rule_sell`/`rule_watch`; when calibration `failed`, it uses
   `strong`/`weak`/`neutral` while formal `stance` remains `watch`.
-- `quality_components`: report-rendering diagnostics for overall and market coverage, event
-  coverage, fundamental validity, freshness, and `signal_agreement`
+- `quality_components`: report-rendering diagnostics for overall and market coverage,
+  `confirmed_event_coverage`, `fundamental_status`, fundamental validity, freshness, and
+  `signal_agreement`. Confirmed event coverage is 1 only for same-symbol, non-observation evidence
+  with a confirmed subject and a non-zero `event_direction`; ordinary news does not increase
+  coverage or the event score.
 - `market_metrics`: deterministic returns, trend, ATR, volatility, volume, range, relative strength
 - `fundamentals`: aligned growth, margin, balance-sheet, cash-flow, and valuation metrics
 - `fundamental_period_end`, `fundamental_period_type`, `fundamental_taxonomy`, and
@@ -179,7 +182,9 @@ Each ticker row must include:
 Daily email rendering separates report generation time from market and macro data as-of dates.
 Every macro value displays its own observation date. Weekly context copied into a daily row
 includes `latest_weekly_stance`, `latest_weekly_signal_label`,
-`latest_weekly_calibration_status`, and `latest_weekly_report_date`.
+`latest_weekly_calibration_status`, and `latest_weekly_report_date`, but only when the entire stored
+weekly payload passes email readiness. Otherwise all four fields remain null and the omission is
+recorded as a report warning.
 Ticker trigger and invalidation fields are rendered only as research observation conditions and
 must not be described as order placement, position sizing, or allocation instructions. Daily-bar
 emails must disclose that they do not include premarket or intraday live quotes unless a future

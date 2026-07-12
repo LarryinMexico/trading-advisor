@@ -52,6 +52,45 @@ def test_evidence_first_report_contains_market_regime_and_quant_fields() -> None
     assert nvda["invalidation_condition"]
     assert payload["source_catalog"][0]["id"] == "news-nvda-demand"
     assert "fixture" not in {source["provider"] for source in payload["source_catalog"]}
+    assert nvda["quality_components"]["confirmed_event_coverage"] == 1.0
+
+
+def test_news_without_confirmed_direction_does_not_inflate_event_coverage() -> None:
+    symbols = load_symbol_config(ROOT / "config/symbols.yml")
+    universe = load_market_universe_config(ROOT / "config/market_universe.yml")
+    bars = {
+        symbol: _bars(symbol, step=2 if symbol == "NVDA" else 1)
+        for symbol in set(["NVDA", *universe.all_symbols])
+    }
+    item = SourceItem(
+        id="news-nvda-update",
+        source_type="news",
+        provider="finnhub",
+        external_id="2",
+        url="https://example.test/nvda-update",
+        title="NVIDIA update",
+        published_at="2026-06-30",
+        fetched_at="2026-07-01T08:00:00+08:00",
+        summary="NVIDIA company update without verified direction.",
+        symbols=("NVDA",),
+        raw={"subject_status": "confirmed", "observation_only": False},
+    )
+
+    payload = build_evidence_first_payload(
+        items=[item],
+        bars_by_symbol=bars,
+        fundamentals_by_symbol={},
+        watchlist=["NVDA"],
+        symbol_config=symbols,
+        universe=universe,
+        report_type="daily",
+        report_date="2026-07-01",
+    )
+
+    row = payload["tickers"][0]
+    assert row["coverage"] == 0.8
+    assert row["score_dimensions"]["events"] == 0.0
+    assert row["quality_components"]["confirmed_event_coverage"] == 0.0
 
 
 def test_weekly_evidence_report_uses_strategic_score() -> None:

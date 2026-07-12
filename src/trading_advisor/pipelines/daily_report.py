@@ -28,6 +28,10 @@ from trading_advisor.db import (
     upsert_provider_run,
     upsert_source_items,
 )
+from trading_advisor.delivery.readiness import (
+    ReportReadinessError,
+    validate_report_payload_for_email,
+)
 from trading_advisor.llm.investment_synthesis import add_investment_synthesis_to_payload
 from trading_advisor.llm.synthesis import add_synthesis_to_payload
 from trading_advisor.memory.retrieval import index_source_items
@@ -438,25 +442,37 @@ def _add_latest_weekly_stances(
     payload: dict[str, object],
     weekly_payload: dict[str, object] | None,
 ) -> None:
+    daily_rows = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
+    if weekly_payload is not None:
+        try:
+            validate_report_payload_for_email(
+                weekly_payload,
+                expected_report_type="weekly",
+                expected_watchlist=[str(row.get("symbol", "")) for row in daily_rows],
+            )
+        except ReportReadinessError:
+            weekly_payload = None
+            warnings = payload.setdefault("warnings", [])
+            if isinstance(warnings, list):
+                warnings.append(
+                    "Latest weekly report did not pass readiness; strategic context omitted."
+                )
     weekly_rows = weekly_payload.get("tickers", []) if weekly_payload else []
     strategic = {str(row.get("symbol")): row for row in weekly_rows if isinstance(row, dict)}
-    for row in payload.get("tickers", []):
-        if isinstance(row, dict):
-            weekly_row = strategic.get(str(row.get("symbol")))
-            row["latest_weekly_stance"] = (
-                str(weekly_row.get("quant_stance", weekly_row.get("stance", "watch")))
-                if weekly_row
-                else None
-            )
-            row["latest_weekly_signal_label"] = (
-                weekly_row.get("signal_label") if weekly_row else None
-            )
-            row["latest_weekly_calibration_status"] = (
-                (weekly_payload or {}).get("quant_calibration_status") if weekly_row else None
-            )
-            row["latest_weekly_report_date"] = (
-                (weekly_payload or {}).get("report_date") if weekly_row else None
-            )
+    for row in daily_rows:
+        weekly_row = strategic.get(str(row.get("symbol")))
+        row["latest_weekly_stance"] = (
+            str(weekly_row.get("quant_stance", weekly_row.get("stance", "watch")))
+            if weekly_row
+            else None
+        )
+        row["latest_weekly_signal_label"] = weekly_row.get("signal_label") if weekly_row else None
+        row["latest_weekly_calibration_status"] = (
+            (weekly_payload or {}).get("quant_calibration_status") if weekly_row else None
+        )
+        row["latest_weekly_report_date"] = (
+            (weekly_payload or {}).get("report_date") if weekly_row else None
+        )
 
 
 if __name__ == "__main__":

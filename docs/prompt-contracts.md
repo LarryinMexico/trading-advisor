@@ -128,6 +128,11 @@ Fundamental can use only same-symbol fundamental refs; News/Event can use only c
 non-observation refs whose confirmed subject matches the symbol; Bull and Bear may combine those
 same-symbol categories.
 
+`market_view.technical_view` follows the same evidence boundary: it requires a technical-eligible
+ref, and every ticker named in the prose requires a cited technical ref for that ticker. Macro refs
+cannot support return, trend, momentum, or relative-strength statements. Invalid live text is
+replaced with an explicit technical-evidence abstention before rendering.
+
 Unverified statements are omitted or downgraded to observations. Only a source with
 `event_date >= report_date` may be called a catalyst, and deterministic `upcoming_events` remain
 the source of truth for the next-seven-day event section. VIX level and direction are separate

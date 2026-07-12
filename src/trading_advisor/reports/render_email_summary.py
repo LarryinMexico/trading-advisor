@@ -914,13 +914,10 @@ def _quality_html(value: object, components: object = None) -> str:
     quality = float(value)
     if quality >= 0.75:
         class_name = "quality-high"
-        label = "高"
     elif quality >= 0.5:
         class_name = "quality-medium"
-        label = "中"
     else:
         class_name = "quality-low"
-        label = "低"
     detail = ""
     values = _dict(components)
     if values:
@@ -928,16 +925,24 @@ def _quality_html(value: object, components: object = None) -> str:
         if not isinstance(coverage, int | float):
             coverage_parts = [
                 _float(values.get("market_coverage")),
-                _float(values.get("event_coverage")),
+                _float(values.get("confirmed_event_coverage", values.get("event_coverage"))),
                 1.0 if values.get("fundamental_valid") is True else 0.0,
             ]
             coverage = sum(coverage_parts) / len(coverage_parts)
+        fundamental_status = str(values.get("fundamental_status", ""))
+        fundamental_label = {
+            "valid": "有效",
+            "not_applicable": "不適用",
+        }.get(fundamental_status, "缺少或無效")
+        event_coverage = values.get("confirmed_event_coverage", values.get("event_coverage"))
+        event_label = "有效" if _float(event_coverage) > 0 else "無方向證據"
         detail = (
-            f'<br><span class="muted">覆蓋 {_percent(coverage)} / '
+            f'<br><span class="muted">資料完整 {_percent(coverage)} / '
             f"新鮮 {_percent(values.get('freshness'))} / "
-            f"方向一致 {_percent(values.get('signal_agreement'))}</span>"
+            f"因子一致 {_percent(values.get('signal_agreement'))}<br>"
+            f"基本面 {fundamental_label} / 事件 {event_label}</span>"
         )
-    return f'<span class="quality {class_name}">資料／訊號{label} {_percent(value)}</span>{detail}'
+    return f'<span class="quality {class_name}">資料／訊號 {_percent(value)}</span>{detail}'
 
 
 def _signal_label_text(label: object, fallback: str) -> str:

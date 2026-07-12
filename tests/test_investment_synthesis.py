@@ -1456,6 +1456,37 @@ def test_live_parser_neutralizes_vix_direction_without_change_evidence() -> None
     assert parsed["market_view"]["risk_chair_view"] == "宏觀風險證據有限，維持中性觀察。"
 
 
+def test_market_technical_view_rejects_cross_ticker_evidence() -> None:
+    response = _valid_response()
+    response["market_view"]["technical_view"] = "NVDA 20日報酬偏強。"
+    response["market_view"]["evidence_refs"] = ["technical:SPY:return_20d"]
+
+    with pytest.raises(ValueError, match="does not match named ticker"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_live_parser_neutralizes_cross_ticker_market_technical_view() -> None:
+    response = _valid_response()
+    response["market_view"]["technical_view"] = "NVDA 20日報酬偏強。"
+    response["market_view"]["evidence_refs"] = ["technical:SPY:return_20d"]
+
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+        quant_stances={"NVDA": "buy"},
+        repair_invalid_analyst_views=True,
+    )
+
+    assert parsed["market_view"]["technical_view"] == "技術證據不足，暫不形成方向判斷。"
+
+
 def test_yield_direction_requires_change_evidence() -> None:
     response = _valid_response()
     response["market_view"]["macro_view"] = "十年期殖利率上升，市場仍需觀察。"

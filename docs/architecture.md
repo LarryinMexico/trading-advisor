@@ -116,6 +116,9 @@ provenance.
 The weekly pipeline reads source items already accumulated in SQLite for the report date and
 preceding six calendar days. It does not call external providers. It compares each ticker stance
 with the latest earlier weekly report stored in SQLite, then renders JSON and HTML.
+Daily Strategic context may reuse a stored weekly payload only after that payload passes the same
+email-readiness contract. A failed, incomplete, or stale weekly artifact is omitted rather than
+being presented as an accepted Strategic signal.
 
 ## Delivery flow
 

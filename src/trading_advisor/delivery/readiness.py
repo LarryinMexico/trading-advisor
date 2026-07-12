@@ -32,6 +32,24 @@ def validate_report_for_email(
     _require_file(json_path, "JSON report")
     _require_file(html_path, "HTML report")
     payload = _load_payload(json_path)
+    return validate_report_payload_for_email(
+        payload,
+        expected_report_type=expected_report_type,
+        expected_watchlist=expected_watchlist,
+        require_live_synthesis=require_live_synthesis,
+        expected_synthesis_model=expected_synthesis_model,
+    )
+
+
+def validate_report_payload_for_email(
+    payload: dict[str, object],
+    *,
+    expected_report_type: str,
+    expected_watchlist: list[str],
+    require_live_synthesis: bool = False,
+    expected_synthesis_model: str | None = None,
+) -> dict[str, object]:
+    """Apply the email readiness contract to an in-memory report payload."""
     report_type = str(payload.get("report_type", ""))
     if report_type != expected_report_type:
         raise ReportReadinessError(

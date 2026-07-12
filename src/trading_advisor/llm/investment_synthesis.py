@@ -584,6 +584,9 @@ def build_investment_prompt(
         "macro:VIXCLS:change. Any 2Y/10Y/curve up/down wording requires that series change ref. "
         "Rising yields never imply risk-on by themselves. "
         "A curve change without growth and inflation evidence is observation only. "
+        "market_view.technical_view must cite technical:* evidence; any ticker named there "
+        "must have a cited technical ref for that same ticker. Macro refs cannot support "
+        "technical returns, trends, momentum, or relative-strength claims. "
         "News/Event requires subject_status=confirmed and observation_only=false. "
         "Valuation, dividend, and growth adjectives require numeric evidence with a comparator. "
         "Quant stance is immutable; ai_stance is an independent second opinion. "
@@ -932,17 +935,21 @@ def _repair_market_view_semantics(
         return
     neutral = {
         "macro_view": "宏觀方向證據不足，暫不形成方向判斷。",
+        "technical_view": "技術證據不足，暫不形成方向判斷。",
         "risk_chair_view": "宏觀風險證據有限，維持中性觀察。",
     }
     for field, replacement in neutral.items():
-        isolated = {
-            **market_view,
-            "macro_view": "",
-            "risk_chair_view": "",
-            field: market_view.get(field, ""),
-        }
         try:
-            _validate_macro_semantics(isolated, evidence_index)
+            if field == "technical_view":
+                _validate_market_technical_semantics(market_view, evidence_index)
+            else:
+                isolated = {
+                    **market_view,
+                    "macro_view": "",
+                    "risk_chair_view": "",
+                    field: market_view.get(field, ""),
+                }
+                _validate_macro_semantics(isolated, evidence_index)
         except (AssertionError, KeyError, TypeError, ValueError):
             market_view[field] = replacement
 
@@ -1512,6 +1519,7 @@ def validate_investment_evidence(
             quant_stances=quant_stances or {},
         )
     _validate_macro_semantics(market_view, evidence_index)
+    _validate_market_technical_semantics(market_view, evidence_index)
     _validate_relative_strength_language(market_view, focus, evidence_index)
     _validate_metric_language(focus, evidence_index)
     for catalyst in payload.get("catalysts", []):
@@ -1688,6 +1696,36 @@ def _validate_macro_semantics(
     ):
         if _number(evidence_index["macro:VIXCLS:change"].get("value")) > 0:
             raise ValueError("rising VIX cannot imply improving risk appetite")
+
+
+def _validate_market_technical_semantics(
+    market_view: dict[str, object],
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    text = str(market_view.get("technical_view", "")).strip()
+    if not text or "技術證據不足" in text:
+        return
+    refs = [str(ref) for ref in market_view.get("evidence_refs", [])]
+    technical_refs = [
+        ref
+        for ref in refs
+        if ref in evidence_index and "technical" in evidence_index[ref].get("roles", [])
+    ]
+    if not technical_refs:
+        raise ValueError("market technical view requires technical evidence")
+    known_symbols = {
+        str(item.get("symbol", "")).upper()
+        for item in evidence_index.values()
+        if item.get("symbol")
+    }
+    mentioned_symbols = {
+        symbol
+        for symbol in known_symbols
+        if re.search(rf"(?<![A-Z0-9]){re.escape(symbol)}(?![A-Z0-9])", text.upper())
+    }
+    cited_symbols = {str(evidence_index[ref].get("symbol", "")).upper() for ref in technical_refs}
+    if not mentioned_symbols.issubset(cited_symbols):
+        raise ValueError("market technical view evidence does not match named ticker")
 
 
 def _validate_relative_strength_language(

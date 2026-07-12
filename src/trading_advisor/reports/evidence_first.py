@@ -150,15 +150,18 @@ def _ticker_row(
         for match in matches
         if match.relationship == "direct" and match.source_item.source_type != "market"
     ]
+    directional_event_matches = [
+        match for match in non_market_direct if _has_confirmed_directional_event(match)
+    ]
     coverage = 0.0
     if metrics:
         coverage += 0.8
-    if non_market_direct:
+    if directional_event_matches:
         coverage += 0.1
     if usable_fundamental:
         coverage += 0.1
     freshness = _freshness(metrics, report_date)
-    event_score = _event_score(non_market_direct)
+    event_score = _event_score(directional_event_matches)
     if metrics:
         signal = build_tactical_signal(
             symbol,
@@ -233,8 +236,9 @@ def _ticker_row(
         "quality_components": {
             "coverage": round(min(1.0, coverage), 2),
             "market_coverage": 1.0 if metrics else 0.0,
-            "event_coverage": 1.0 if non_market_direct else 0.0,
+            "confirmed_event_coverage": 1.0 if directional_event_matches else 0.0,
             "fundamental_valid": fundamental_validation.is_valid,
+            "fundamental_status": fundamental_validation.status,
             "freshness": freshness,
             "signal_agreement": round(signal_agreement(quality_dimensions), 2),
         },
@@ -287,6 +291,21 @@ def _event_score(matches: list[object]) -> float:
         if isinstance(direction, int | float):
             directions.append(max(-1.0, min(1.0, float(direction))) * 100)
     return sum(directions) / len(directions) if directions else 0.0
+
+
+def _has_confirmed_directional_event(match: object) -> bool:
+    source_item = getattr(match, "source_item", None)
+    raw = getattr(source_item, "raw", {})
+    if not isinstance(raw, dict):
+        return False
+    direction = raw.get("event_direction")
+    subject_status = str(raw.get("subject_status", "confirmed"))
+    return (
+        isinstance(direction, int | float)
+        and float(direction) != 0.0
+        and subject_status == "confirmed"
+        and raw.get("observation_only") is not True
+    )
 
 
 def _freshness(metrics: dict[str, float | str] | None, report_date: str) -> float:

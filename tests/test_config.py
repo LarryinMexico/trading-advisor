@@ -54,6 +54,7 @@ def test_watchlist_uses_current_v0_ai_infrastructure_tickers() -> None:
     assert "CRWV" in watchlist.tickers
     assert "UNH" not in watchlist.tickers
     assert "DIS" not in watchlist.tickers
+    assert {"TLT", "LLY", "COST", "MCD"}.isdisjoint(watchlist.tickers)
 
 
 def test_symbol_config_loads_aliases_for_rss_tagging() -> None:

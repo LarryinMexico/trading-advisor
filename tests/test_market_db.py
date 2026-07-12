@@ -1,4 +1,6 @@
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from trading_advisor.db import (
     connect_database,
@@ -13,6 +15,7 @@ from trading_advisor.db import (
     upsert_source_items,
 )
 from trading_advisor.models import FundamentalSnapshot, MarketBar, ProviderRun, SourceItem
+from trading_advisor.pipelines.weekly_report import _load_completed_market_bars
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,6 +54,23 @@ def test_market_bars_and_provider_health_round_trip(tmp_path: Path) -> None:
 
     assert bars == [bar]
     assert runs == [health]
+
+
+def test_weekly_sqlite_loader_excludes_incomplete_bar(tmp_path: Path) -> None:
+    bars = [
+        MarketBar("SPY", value, 100, 101, 99, 100, 1_000, "twelve-data", "2026-07-10")
+        for value in ("2026-07-09", "2026-07-10")
+    ]
+    with connect_database(tmp_path / "app.db") as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_market_bars(conn, bars)
+        loaded = _load_completed_market_bars(
+            conn,
+            symbols=["SPY"],
+            generated_at=datetime(2026, 7, 10, 10, 10, tzinfo=ZoneInfo("America/New_York")),
+        )
+
+    assert [bar.date for bar in loaded["SPY"]] == ["2026-07-09"]
 
 
 def test_fundamental_snapshot_round_trip(tmp_path: Path) -> None:

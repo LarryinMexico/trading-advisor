@@ -575,6 +575,9 @@ def build_investment_prompt(
         "Use a growth-balanced risk preference and 以繁體中文輸出. "
         "Use only supplied evidence refs and source_ids; invent no facts, numbers, events, "
         "or causality. "
+        "Container types are mandatory: market_view={}, market_drivers=[], watchlist_view={}, "
+        "focus_tickers=[], catalysts=[], risk_summary=[]. watchlist_view is exactly one object, "
+        "never an array. "
         "Label market causality; temporal proximity alone is not causality. "
         f"{causality_rule}"
         "Keep VIX level and direction separate; any VIX up/down wording requires "
@@ -681,36 +684,49 @@ def add_investment_synthesis_to_payload(
         for source in prompt_sources
         if source.get("causal") is True and isinstance(source.get("id"), str)
     }
-    try:
-        response = request_synthesis_text(
-            selected,
-            prompt=build_investment_prompt(payload, context=context),
-            model=model,
-            json_schema=build_investment_schema(
-                allow_confirmed=bool(confirmed_source_ids),
-                focus_symbols=focus_symbols,
-                evidence_refs=list(evidence_index),
-                source_ids=evidence_source_ids,
-                relax_model_constraints=True,
-            ),
-        )
-        synthesis = parse_investment_synthesis(
-            response,
-            valid_source_ids=valid_source_ids,
-            valid_symbols=valid_symbols,
-            confirmed_source_ids=confirmed_source_ids,
-            source_catalog=prompt_source_catalog,
-            evidence_index=evidence_index,
-            quant_stances={
-                str(row.get("symbol", "")).upper(): str(
-                    row.get("quant_stance", row.get("stance", "watch"))
-                )
-                for row in payload.get("tickers", [])
-                if isinstance(row, dict)
-            },
-            repair_invalid_analyst_views=True,
-        )
-    except (ProviderCallError, ValueError) as exc:
+    prompt = build_investment_prompt(payload, context=context)
+    schema = build_investment_schema(
+        allow_confirmed=bool(confirmed_source_ids),
+        focus_symbols=focus_symbols,
+        evidence_refs=list(evidence_index),
+        source_ids=evidence_source_ids,
+        relax_model_constraints=True,
+    )
+    quant_stances = {
+        str(row.get("symbol", "")).upper(): str(row.get("quant_stance", row.get("stance", "watch")))
+        for row in payload.get("tickers", [])
+        if isinstance(row, dict)
+    }
+    synthesis: dict[str, object] | None = None
+    last_contract_error: ValueError | None = None
+    for _attempt in range(selected.definition.max_requests_per_run):
+        try:
+            response = request_synthesis_text(
+                selected,
+                prompt=prompt,
+                model=model,
+                json_schema=schema,
+            )
+            synthesis = parse_investment_synthesis(
+                response,
+                valid_source_ids=valid_source_ids,
+                valid_symbols=valid_symbols,
+                confirmed_source_ids=confirmed_source_ids,
+                source_catalog=prompt_source_catalog,
+                evidence_index=evidence_index,
+                quant_stances=quant_stances,
+                repair_invalid_analyst_views=True,
+            )
+            break
+        except ProviderCallError as exc:
+            fallback = _provider_only_synthesis(str(exc))
+            payload["investment_synthesis"] = fallback
+            payload["synthesis"] = fallback
+            return
+        except ValueError as exc:
+            last_contract_error = exc
+    if synthesis is None:
+        exc = last_contract_error or ValueError("investment synthesis request budget exhausted")
         fallback = _provider_only_synthesis(str(exc))
         payload["investment_synthesis"] = fallback
         payload["synthesis"] = fallback

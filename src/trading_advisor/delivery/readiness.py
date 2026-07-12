@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from trading_advisor.analytics.fundamental_validation import (
     VALID_FUNDAMENTAL_STATUSES,
     validate_fundamental_fields,
 )
+from trading_advisor.analytics.market_session import completed_daily_bar_cutoff
 from trading_advisor.llm.investment_synthesis import (
     build_evidence_index,
     validate_investment_claims,
@@ -25,6 +26,8 @@ def validate_report_for_email(
     html_path: Path,
     expected_report_type: str,
     expected_watchlist: list[str],
+    require_live_synthesis: bool = False,
+    expected_synthesis_model: str | None = None,
 ) -> dict[str, object]:
     _require_file(json_path, "JSON report")
     _require_file(html_path, "HTML report")
@@ -37,8 +40,11 @@ def validate_report_for_email(
     validate_llm = _validate_synthesis(
         payload,
         allow_deterministic_fallback=(
-            _is_evidence_first(payload) and payload.get("evidence_first_required") is True
+            not require_live_synthesis
+            and _is_evidence_first(payload)
+            and payload.get("evidence_first_required") is True
         ),
+        expected_model=expected_synthesis_model,
     )
     rows = _validate_watchlist(payload, expected_watchlist)
     if payload.get("live_data_required") is True and not _is_evidence_first(payload):
@@ -78,6 +84,7 @@ def _validate_synthesis(
     payload: dict[str, object],
     *,
     allow_deterministic_fallback: bool,
+    expected_model: str | None,
 ) -> bool:
     synthesis = payload.get("synthesis")
     if not isinstance(synthesis, dict):
@@ -94,6 +101,8 @@ def _validate_synthesis(
     model = provider.get("model")
     if not isinstance(model, str) or not model.strip():
         raise ReportReadinessError("Synthesis model is missing")
+    if expected_model is not None and model != expected_model:
+        raise ReportReadinessError(f"Synthesis model {model!r} does not match {expected_model!r}")
     return True
 
 
@@ -237,6 +246,18 @@ def _validate_market_coverage(
     required_macro = {"DGS2", "DGS10", "T10Y2Y", "VIXCLS"}
     if not isinstance(macro, dict) or not required_macro.issubset(macro):
         raise ReportReadinessError("核心宏觀資料不完整")
+    try:
+        generated_at = datetime.fromisoformat(str(payload["generated_at"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError) as exc:
+        raise ReportReadinessError("報告生成時間無法驗證") from exc
+    if generated_at.tzinfo is None:
+        raise ReportReadinessError("報告生成時間無法驗證")
+    expected_cutoff = completed_daily_bar_cutoff(generated_at)
+    if (
+        market.get("session_basis") != "completed_us_session"
+        or market.get("completed_bar_cutoff") != expected_cutoff.isoformat()
+    ):
+        raise ReportReadinessError("已完成交易日基準無法驗證")
     latest_dates: list[date] = []
     for metrics in [*(row.get("market_metrics") for row in rows), *benchmarks.values()]:
         if not isinstance(metrics, dict):
@@ -246,6 +267,8 @@ def _validate_market_coverage(
         except (KeyError, ValueError) as exc:
             raise ReportReadinessError("行情新鮮度無法驗證") from exc
     report_date = date.fromisoformat(str(payload.get("report_date")))
+    if any(market_date > expected_cutoff for market_date in latest_dates):
+        raise ReportReadinessError("行情包含未完成交易日")
     if any(
         market_date > report_date or (report_date - market_date).days > 4
         for market_date in latest_dates

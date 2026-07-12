@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from sqlite3 import Connection
+from zoneinfo import ZoneInfo
 
 from trading_advisor.analytics.calibration import load_calibration_status
+from trading_advisor.analytics.market_session import filter_completed_daily_bars
 from trading_advisor.db import (
     connect_database,
     initialize_database,
@@ -16,7 +19,7 @@ from trading_advisor.db import (
 )
 from trading_advisor.llm.investment_synthesis import add_investment_synthesis_to_payload
 from trading_advisor.llm.synthesis import add_synthesis_to_payload
-from trading_advisor.models import PipelineResult
+from trading_advisor.models import MarketBar, PipelineResult
 from trading_advisor.reports.builder import build_watchlist_report_payload
 from trading_advisor.reports.evidence_first import build_evidence_first_payload
 from trading_advisor.reports.render_html import render_html
@@ -48,7 +51,9 @@ def run_weekly_report(
     llm_provider: str | None = None,
     llm_model: str | None = None,
     calibration_manifest_path: Path | None = None,
+    generated_at: datetime | None = None,
 ) -> PipelineResult:
+    generated_at = generated_at or datetime.now(ZoneInfo("Asia/Taipei"))
     report_date = report_date or date.today().isoformat()
     window_end = date.fromisoformat(report_date)
     window_start = window_end - timedelta(days=6)
@@ -76,11 +81,11 @@ def run_weekly_report(
             before_date=report_date,
         )
         all_symbols = list(dict.fromkeys([*watchlist.tickers, *market_universe.all_symbols]))
-        bars_by_symbol = {
-            symbol: bars
-            for symbol in all_symbols
-            if (bars := load_market_bars(conn, symbol=symbol))
-        }
+        bars_by_symbol = _load_completed_market_bars(
+            conn,
+            symbols=all_symbols,
+            generated_at=generated_at,
+        )
         fundamentals_by_symbol = {
             symbol: snapshot
             for symbol in watchlist.tickers
@@ -96,6 +101,7 @@ def run_weekly_report(
                 universe=market_universe,
                 report_type="weekly",
                 report_date=report_date,
+                generated_at=generated_at,
                 calibration_status=calibration_status,
             )
         else:
@@ -156,6 +162,20 @@ def run_weekly_report(
         db_path=db_path,
         synthesis_status=synthesis_status,
     )
+
+
+def _load_completed_market_bars(
+    conn: Connection,
+    *,
+    symbols: list[str],
+    generated_at: datetime,
+) -> dict[str, list[MarketBar]]:
+    return {
+        symbol: completed
+        for symbol in symbols
+        if (bars := load_market_bars(conn, symbol=symbol))
+        and (completed := filter_completed_daily_bars(bars, now=generated_at))
+    }
 
 
 def main() -> None:

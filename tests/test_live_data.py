@@ -1,4 +1,6 @@
-from datetime import date
+from dataclasses import replace
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from trading_advisor.collectors.live_data import _snapshot_is_fresh, collect_market_data
 from trading_advisor.collectors.twelve_data import TwelveDataError
@@ -118,6 +120,46 @@ def test_market_collection_does_not_bulk_fallback_when_primary_is_down(
     assert result.bars_by_symbol == {}
     assert result.health.status == "unavailable"
     assert yahoo_calls == []
+
+
+def test_market_collection_filters_incomplete_twelve_data_and_yahoo_bars(
+    monkeypatch,
+) -> None:
+    current = MarketBar(
+        symbol="SPY",
+        date="2026-07-10",
+        open=200,
+        high=201,
+        low=199,
+        close=200,
+        volume=1_000,
+        provider="twelve-data",
+        fetched_at="2026-07-10T10:10:00-04:00",
+    )
+    monkeypatch.setattr(
+        "trading_advisor.collectors.live_data.collect_twelve_data_bars",
+        lambda *_args, **_kwargs: {"SPY": [*_bars("SPY", "twelve-data"), current]},
+    )
+    monkeypatch.setattr(
+        "trading_advisor.collectors.live_data.collect_yahoo_bars",
+        lambda symbol: [
+            *_bars(symbol, "yahoo"),
+            replace(current, symbol=symbol, provider="yahoo"),
+        ],
+    )
+
+    result = collect_market_data(
+        ["SPY", "QQQ"],
+        report_date="2026-07-10",
+        api_key="key",
+        max_credits=10,
+        generated_at=datetime(2026, 7, 10, 10, 10, tzinfo=ZoneInfo("America/New_York")),
+    )
+
+    assert result.bars_by_symbol["SPY"][-1].date < "2026-07-10"
+    assert result.bars_by_symbol["QQQ"][-1].date < "2026-07-10"
+    assert all(item.published_at < "2026-07-10" for item in result.items)
+    assert "Excluded incomplete daily bars" in "; ".join(result.warnings)
 
 
 def _bars(symbol: str, provider: str) -> list[MarketBar]:

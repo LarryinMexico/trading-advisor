@@ -15,6 +15,8 @@ def main() -> None:
     parser.add_argument("--html-path", type=Path, required=True)
     parser.add_argument("--watchlist-path", type=Path, default=Path("config/watchlist.yml"))
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument("--require-live-synthesis", action="store_true")
+    parser.add_argument("--expected-llm-model", default=None)
     args = parser.parse_args()
 
     watchlist = load_watchlist(args.watchlist_path).tickers
@@ -24,6 +26,8 @@ def main() -> None:
             html_path=args.html_path,
             expected_report_type=args.report_type,
             expected_watchlist=watchlist,
+            require_live_synthesis=args.require_live_synthesis,
+            expected_synthesis_model=args.expected_llm_model,
         )
         print("Report readiness validated.")
         return
@@ -34,6 +38,8 @@ def main() -> None:
         json_path=args.json_path,
         html_path=args.html_path,
         expected_watchlist=watchlist,
+        require_live_synthesis=args.require_live_synthesis,
+        expected_synthesis_model=args.expected_llm_model,
     )
     print("Email sent.")
 

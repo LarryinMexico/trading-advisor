@@ -98,7 +98,7 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     ]:
         assert f"secrets.{secret_name}" in text
     assert 'ALLOW_LIVE_API: "true"' in text
-    assert 'MAX_LLM_REQUESTS_PER_RUN: "1"' in text
+    assert "MAX_LLM_REQUESTS_PER_RUN: ${{ github.event_name == 'push' && '2' || '1' }}" in text
     assert 'MAX_TWELVE_DATA_CREDITS_PER_RUN: "50"' in text
     assert 'MAX_FINNHUB_REQUESTS_PER_RUN: "50"' in text
     assert 'MAX_FRED_REQUESTS_PER_RUN: "15"' in text
@@ -107,6 +107,8 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     assert "openai/gpt-oss-20b" in text
     assert "openai/gpt-oss-120b" in text
     assert '--llm-model "${LLM_MODEL_REPORT}"' in text
+    assert "--require-live-synthesis" in text
+    assert '--expected-llm-model "${LLM_MODEL_REPORT}"' in text
 
 
 def test_scheduled_workflow_runs_daily_and_weekly_commands() -> None:

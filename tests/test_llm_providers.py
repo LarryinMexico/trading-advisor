@@ -79,5 +79,5 @@ def test_groq_request_uses_strict_json_schema(monkeypatch) -> None:
         },
     }
     assert captured.get("service_tier") != "on_demand"
-    assert captured["max_completion_tokens"] == 2000
+    assert captured["max_completion_tokens"] == 3000
     assert captured["reasoning_effort"] == "low"

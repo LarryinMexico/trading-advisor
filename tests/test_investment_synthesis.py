@@ -10,6 +10,7 @@ from trading_advisor.llm.investment_synthesis import (
     build_investment_schema,
     parse_investment_synthesis,
 )
+from trading_advisor.llm.providers import ProviderCallError
 from trading_advisor.settings import ProviderConfig, ProviderDefinition
 
 
@@ -861,6 +862,97 @@ def test_live_synthesis_drops_bad_catalyst_claim_type_without_fallback(monkeypat
     synthesis = payload["investment_synthesis"]
     assert synthesis["provider"]["fallback_reason"] is None
     assert synthesis["catalysts"] == []
+
+
+def test_live_synthesis_retries_contract_error_then_succeeds(monkeypatch) -> None:
+    responses = iter(["{}", json.dumps(_valid_response(), ensure_ascii=False)])
+    calls = 0
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        nonlocal calls
+        calls += 1
+        return next(responses)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    config = _provider_config()
+    config.providers["groq"] = ProviderDefinition(
+        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    assert calls == 2
+    assert payload["synthesis"]["provider"]["fallback_reason"] is None
+
+
+def test_live_synthesis_falls_back_after_two_contract_errors(monkeypatch) -> None:
+    calls = 0
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        nonlocal calls
+        calls += 1
+        return "{}"
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    config = _provider_config()
+    config.providers["groq"] = ProviderDefinition(
+        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    assert calls == 2
+    assert payload["synthesis"]["provider"]["fallback_reason"]
+
+
+def test_live_synthesis_does_not_retry_provider_error(monkeypatch) -> None:
+    calls = 0
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        nonlocal calls
+        calls += 1
+        raise ProviderCallError("quota exceeded")
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    config = _provider_config()
+    config.providers["groq"] = ProviderDefinition(
+        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    assert calls == 1
+    assert "quota exceeded" in payload["synthesis"]["provider"]["fallback_reason"]
 
 
 def test_live_synthesis_removes_invalid_role_without_fallback(monkeypatch) -> None:

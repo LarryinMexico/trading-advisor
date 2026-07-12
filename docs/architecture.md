@@ -8,6 +8,7 @@ data contracts, SQLite retrieval, and fixture-driven report generation before an
 ```text
 explicit live opt-in
   -> Twelve Data market bars + Yahoo missing-symbol fallback
+  -> remove bars newer than the completed US-session cutoff
   -> Finnhub news/events/profiles + SEC/FRED/BLS/official RSS
   -> normalize and persist non-sensitive research data in SQLite
   -> compute market regime, technical metrics, aligned fundamentals, and quant scores
@@ -32,16 +33,19 @@ position sizing, portfolio allocation, broker integration, or autonomous rebalan
 
 Offline fixture tests require no external APIs. Live reports use only explicitly enabled,
 configurable free-tier or official sources. Per-provider request/credit budgets prevent runaway
-usage. Groq, Gemini, and Ollama remain configurable, while the scheduled evidence-first report
-uses Groq `openai/gpt-oss-120b` with one strict-shape JSON request per run.
+usage. Groq, Gemini, and Ollama remain configurable. Scheduled/manual evidence-first reports use
+Groq `openai/gpt-oss-120b` with one strict-shape request. Push review uses
+`openai/gpt-oss-20b` and may retry one model-contract failure; provider failures are not retried.
 
 OpenAI paid API services are not part of this project.
 
 LLM synthesis is a post-processing layer over the deterministic report. It adds cited market,
 watchlist-risk, catalyst, and ticker opinions, but cannot overwrite market data, fundamentals,
 quant scores, quant stances, signal quality, source ids, or evidence attribution. A live
-evidence-first report may degrade to a deterministic-only email when the single free-tier LLM call
-falls back. The controlled fallback must contain provider diagnostics only; the email omits all AI
+scheduled/manual evidence-first report may degrade to a deterministic-only email when the
+free-tier LLM call falls back. Push review instead requires live Groq synthesis from the expected
+model; fallback or model mismatch sends only a data-quality alert. The controlled fallback must
+contain provider diagnostics only; the email omits all AI
 opinions and labels the degradation explicitly. Fixture, freshness, coverage, fundamental,
 citation, and privacy failures remain blocking.
 
@@ -75,6 +79,10 @@ The Phase 9 live path is explicitly enabled with `--use-live-data`. Twelve Data 
 least 120 daily bars for the watchlist plus cross-asset and sector baskets. Yahoo is used only
 for symbols missing from Twelve Data. Stooq remains available only for legacy fixture/manual
 compatibility and is not part of the scheduled live path.
+Both live providers are filtered before source-item creation, metrics, SQLite persistence, and LLM
+evidence. The shared `America/New_York` cutoff excludes the current day's bar before 16:15 ET and
+accepts it at or after 16:15. Weekends resolve to Friday, holidays fall back because no bar exists,
+early closes remain conservatively excluded until 16:15, and weekly DB reads use the same filter.
 
 Finnhub supplies ticker news, general market news, earnings events, and market capitalization.
 Profiles use a seven-day SQLite cache. FRED supplies macro series, BLS supplies release events,
@@ -114,8 +122,10 @@ with the latest earlier weekly report stored in SQLite, then renders JSON and HT
 Email delivery validates the generated report before opening an SMTP connection. A report must
 contain complete and fresh watchlist/core-market data, no fixtures, aligned fundamentals, and only
 valid source citations. Valid live Groq synthesis is included when available. A controlled
-provider-only fallback may pass only for a required evidence-first report; LLM-specific citation
-checks are skipped because no AI claims are rendered. Gmail SMTP sends one self-contained
+provider-only fallback may pass only for scheduled/manual evidence-first delivery; LLM-specific
+citation checks are skipped because no AI claims are rendered. Push delivery sets
+`require_live_synthesis` and an expected model. Readiness also recomputes the completed-session
+cutoff from `generated_at` and rejects later market dates. Gmail SMTP sends one self-contained
 Traditional Chinese HTML body with no attachments.
 
 Daily reports may retain missing, stale, or invalid fundamental metadata as diagnostics only when
@@ -130,9 +140,10 @@ conclusions, then exits nonzero.
 GitHub Actions runs offline lint, tests, and sample-report generation for every pull request and
 push to `main`. A relevant push to `main` also runs the live daily pipeline and email-readiness
 gate automatically, then sends the resulting review email without publishing test SQLite state.
-During staged content review, push runs use Groq `openai/gpt-oss-20b`; scheduled and manually
-dispatched runs retain `openai/gpt-oss-120b`, restore the newest non-push state artifact, generate
-a report, upload state/report artifacts, and only then attempt email delivery. Generated databases
+During staged content review, push runs use Groq `openai/gpt-oss-20b`, permit at most two requests
+only for a model-contract retry, and send a full report only when live synthesis passes. Scheduled
+and manually dispatched runs retain one `openai/gpt-oss-120b` request, restore the newest non-push
+state artifact, generate a report, upload state/report artifacts, and then attempt delivery. Generated databases
 and reports never enter Git history.
 
 ## Retrieval strategy

@@ -11,6 +11,9 @@ V0 prompt contracts are represented as JSON-shaped report payloads and local gua
 - Horizon must be `swing` or `long-term`.
 - Signal quality must be between 0 and 0.95 and represents coverage, freshness, and non-zero
   signal agreement. It is not a probability of profit, historical hit rate, or expected return.
+- Evidence-first payloads declare `session_basis = completed_us_session` and a
+  `completed_bar_cutoff` derived from timezone-aware `generated_at`; market metrics cannot use a
+  later daily bar.
 - Calibration status controls how deterministic scores are displayed. `validated` may display
   formal Buy/Sell/Watch; `unvalidated` and `insufficient` display rule-based labels; `failed`
   displays only bias labels (`strong`, `weak`, `neutral`) while formal stances remain `watch`.
@@ -48,7 +51,9 @@ Report text and LLM outputs consumed by code must not include:
 ## Model policy
 
 Sample and fixture reports must run without LLM API keys. Live provider calls are disabled by
-default. The scheduled report uses one Groq `openai/gpt-oss-120b` request and no OpenAI API.
+default. Scheduled/manual reports use one Groq `openai/gpt-oss-120b` request and no OpenAI API.
+Push review uses `openai/gpt-oss-20b`, retries one response-contract `ValueError`, and requires
+non-fallback Groq output from that exact model before sending a content-review email.
 
 ## Legacy synthesis contract
 
@@ -138,8 +143,9 @@ replaces the affected Macro or Risk Chair sentence with a neutral evidence-insuf
 before the final validator. It never adds an uncited change ref. The non-repair parser remains
 strict and rejects the same unsupported wording for diagnostics and tests.
 
-If the single scheduled free-tier request still falls back, the evidence-first report may be
-emailed without the AI committee only after every deterministic readiness gate passes. The
+If a scheduled/manual free-tier request falls back, the evidence-first report may be emailed
+without the AI committee only after every deterministic readiness gate passes. Push review never
+treats fallback as model acceptance; it sends a data-quality alert and exits nonzero. The
 fallback object contains provider metadata only; no failed or stale AI prose is rendered, and the
 email must state that its remaining market, quant, event, and observation content is deterministic.
 
@@ -156,7 +162,7 @@ values. Schema field and array limits control email length without cutting sente
 Focus output with no same-symbol supported role is removed. A focus ticker with only one
 same-symbol supported role is forced to `watch`; macro-only Risk Chair evidence does not increase
 ticker-specific role support.
-The Groq GPT-OSS request uses `reasoning_effort=low`, a 2,000-token completion ceiling, and at most
+The Groq GPT-OSS request uses `reasoning_effort=low`, a 3,000-token completion ceiling, and at most
 6 compact sources. Focus output is capped by schema at three tickers and currently selects one in
 the free-tier prompt; drivers, events, and risks are capped at two each so the complete
 strict-schema response remains below the free 8,000 TPM guard. All 20 tickers keep a compact quant

@@ -6,6 +6,10 @@ from datetime import date, datetime, timedelta
 
 from trading_advisor.analytics.fundamental_validation import validate_fundamental_snapshot
 from trading_advisor.analytics.fundamentals import enrich_snapshot_valuation
+from trading_advisor.analytics.market_session import (
+    completed_daily_bar_cutoff,
+    filter_completed_daily_bars,
+)
 from trading_advisor.collectors.bls import parse_bls_calendar, request_bls_calendar
 from trading_advisor.collectors.finnhub import (
     FinnhubError,
@@ -61,7 +65,9 @@ def collect_market_data(
     report_date: str,
     api_key: str,
     max_credits: int,
+    generated_at: datetime | None = None,
 ) -> MarketCollectionResult:
+    generated_at = generated_at or datetime.now().astimezone()
     normalized = list(dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip()))
     warnings: list[str] = []
     try:
@@ -99,6 +105,21 @@ def collect_market_data(
             continue
         bars_by_symbol[symbol] = fallback
         fallback_count += 1
+    cutoff = completed_daily_bar_cutoff(generated_at)
+    excluded_symbols = []
+    for symbol, bars in list(bars_by_symbol.items()):
+        completed = filter_completed_daily_bars(bars, now=generated_at)
+        if len(completed) != len(bars):
+            excluded_symbols.append(symbol)
+        if completed:
+            bars_by_symbol[symbol] = completed
+        else:
+            del bars_by_symbol[symbol]
+    if excluded_symbols:
+        warnings.append(
+            "Excluded incomplete daily bars after "
+            f"{cutoff.isoformat()} for: {', '.join(sorted(excluded_symbols))}."
+        )
     items = [
         market_bars_source_item(bars)
         for symbol in normalized
@@ -131,6 +152,7 @@ def collect_research_data(
     symbol_config: SymbolConfig,
     universe: MarketUniverseConfig,
     report_date: str,
+    generated_at: datetime,
     cached_market_caps: dict[str, float] | None = None,
     cached_fundamentals: dict[str, FundamentalSnapshot] | None = None,
 ) -> ResearchCollectionResult:
@@ -140,6 +162,7 @@ def collect_research_data(
         report_date=report_date,
         api_key=os.environ.get("TWELVE_DATA_API_KEY", ""),
         max_credits=_env_budget("MAX_TWELVE_DATA_CREDITS_PER_RUN", 0),
+        generated_at=generated_at,
     )
     items = list(market.items)
     warnings = list(market.warnings)

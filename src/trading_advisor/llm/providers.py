@@ -13,7 +13,7 @@ class ProviderCallError(RuntimeError):
     """Raised when an optional live LLM provider cannot return usable text."""
 
 
-GROQ_MAX_COMPLETION_TOKENS = 2000
+GROQ_MAX_COMPLETION_TOKENS = 3000
 
 
 @dataclass(frozen=True)

@@ -86,7 +86,8 @@ as point-in-time records rather than silently changing the source id used by an 
 - `provider`: LLM/provider metadata object
 - `synthesis`: optional local or LLM-generated synthesis object
 - `investment_synthesis`: strict-schema cited Groq second opinion
-- `market_overview`: regime, component signals, cross-asset benchmarks, sectors, and macro values
+- `market_overview`: regime, component signals, cross-asset benchmarks, sectors, macro values,
+  `session_basis = completed_us_session`, and the ISO `completed_bar_cutoff`
 - `source_catalog`: redacted evidence sources addressable by source id
 - `data_health`: per-provider coverage/freshness diagnostics
 - `quant_calibration_status`: `unvalidated`, `validated`, `failed`, or `insufficient`
@@ -94,7 +95,8 @@ as point-in-time records rather than silently changing the source id used by an 
   `evaluation_scope`
 - `upcoming_events`: deterministic events dated from `report_date` through the next seven calendar
   days; this list is derived from source metadata and is not controlled by the LLM `catalysts`
-  field
+  field. `event_scope = macro_market` marks broad releases such as BLS PPI, not direct ticker
+  signals.
 - `warnings`: list of missing-data or guardrail warnings
 - `tickers`: watchlist rows
 
@@ -160,8 +162,8 @@ Each ticker row must include:
   mirrors `buy`/`sell`/`watch`; when `unvalidated` or `insufficient`, it uses
   `rule_buy`/`rule_sell`/`rule_watch`; when calibration `failed`, it uses
   `strong`/`weak`/`neutral` while formal `stance` remains `watch`.
-- `quality_components`: report-rendering diagnostics for market coverage, event coverage,
-  fundamental validity, and freshness
+- `quality_components`: report-rendering diagnostics for overall and market coverage, event
+  coverage, fundamental validity, freshness, and `signal_agreement`
 - `market_metrics`: deterministic returns, trend, ATR, volatility, volume, range, relative strength
 - `fundamentals`: aligned growth, margin, balance-sheet, cash-flow, and valuation metrics
 - `fundamental_period_end`, `fundamental_period_type`, `fundamental_taxonomy`, and
@@ -175,10 +177,13 @@ Each ticker row must include:
 - `trigger_condition` and `invalidation_condition`
 
 Daily email rendering separates report generation time from market and macro data as-of dates.
+Every macro value displays its own observation date. Weekly context copied into a daily row
+includes `latest_weekly_stance`, `latest_weekly_signal_label`,
+`latest_weekly_calibration_status`, and `latest_weekly_report_date`.
 Ticker trigger and invalidation fields are rendered only as research observation conditions and
 must not be described as order placement, position sizing, or allocation instructions. Daily-bar
-emails must disclose that they do not include premarket quotes unless a future intraday provider
-explicitly supplies that data.
+emails must disclose that they do not include premarket or intraday live quotes unless a future
+intraday provider explicitly supplies that data.
 
 Observation-condition direction follows the deterministic tactical stance:
 

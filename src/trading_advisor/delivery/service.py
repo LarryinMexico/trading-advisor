@@ -28,6 +28,8 @@ def deliver_generated_report(
     expected_watchlist: list[str],
     settings: EmailSettings | None = None,
     smtp_factory: Callable[..., SmtpClient] | None = None,
+    require_live_synthesis: bool = False,
+    expected_synthesis_model: str | None = None,
 ) -> None:
     resolved_settings = settings or load_email_settings()
     try:
@@ -36,6 +38,8 @@ def deliver_generated_report(
             html_path=html_path,
             expected_report_type=report_type,
             expected_watchlist=expected_watchlist,
+            require_live_synthesis=require_live_synthesis,
+            expected_synthesis_model=expected_synthesis_model,
         )
     except ReportReadinessError as exc:
         _send_quality_alert(

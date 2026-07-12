@@ -45,7 +45,7 @@ jobs:
       FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
       FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
       ALLOW_LIVE_API: "true"
-      MAX_LLM_REQUESTS_PER_RUN: "1"
+      MAX_LLM_REQUESTS_PER_RUN: ${{ github.event_name == 'push' && '2' || '1' }}
       MAX_TWELVE_DATA_CREDITS_PER_RUN: "50"
       MAX_FINNHUB_REQUESTS_PER_RUN: "50"
       MAX_FRED_REQUESTS_PER_RUN: "15"
@@ -271,7 +271,15 @@ jobs:
         run: |
           report_type="${{ steps.report.outputs.report_type }}"
           report_date="${{ steps.report.outputs.report_date }}"
+          synthesis_args=()
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            synthesis_args=(
+              --require-live-synthesis
+              --expected-llm-model "${LLM_MODEL_REPORT}"
+            )
+          fi
           uv run python scripts/send_report_email.py \
             --report-type "${report_type}" \
             --json-path "output/${report_date}-${report_type}-report.json" \
-            --html-path "output/${report_date}-${report_type}-report.html"
+            --html-path "output/${report_date}-${report_type}-report.html" \
+            "${synthesis_args[@]}"

@@ -5,10 +5,12 @@ from zoneinfo import ZoneInfo
 
 from trading_advisor.analytics.fundamental_validation import validate_fundamental_snapshot
 from trading_advisor.analytics.market import compute_market_metrics, compute_market_regime
+from trading_advisor.analytics.market_session import completed_daily_bar_cutoff
 from trading_advisor.analytics.scoring import (
     build_strategic_signal,
     build_tactical_signal,
     derive_strategic_components,
+    signal_agreement,
 )
 from trading_advisor.collectors.live_data import market_bars_source_item
 from trading_advisor.memory.evidence import evidence_source_payload, select_evidence_for_symbol
@@ -28,8 +30,10 @@ def build_evidence_first_payload(
     report_type: str,
     report_date: str,
     timezone: str = "Asia/Taipei",
+    generated_at: datetime | None = None,
     calibration_status: str = "unvalidated",
 ) -> dict[str, object]:
+    generated_at = generated_at or datetime.now(ZoneInfo(timezone))
     live_items = [item for item in items if item.provider not in {"fixture", "local-fixture"}]
     market_items = [market_bars_source_item(bars) for bars in bars_by_symbol.values() if bars]
     all_items = _dedupe_items([*live_items, *market_items])
@@ -68,13 +72,15 @@ def build_evidence_first_payload(
     payload: dict[str, object] = {
         "report_type": report_type,
         "report_date": report_date,
-        "generated_at": datetime.now(ZoneInfo(timezone)).isoformat(timespec="seconds"),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
         "provider": {
             "name": "evidence-first",
             "model": "deterministic-quant-v1",
             "live_api_enabled": True,
         },
         "market_overview": {
+            "completed_bar_cutoff": completed_daily_bar_cutoff(generated_at).isoformat(),
+            "session_basis": "completed_us_session",
             "regime": regime["label"],
             "score": regime["score"],
             "coverage": regime["coverage"],
@@ -208,6 +214,7 @@ def _ticker_row(
     if fundamental_validation.issues:
         risks.append("基本面資料未納入分數：" + "、".join(fundamental_validation.issues) + "。")
     score_value = float(signal["score"])
+    quality_dimensions = strategic_dimensions if report_type == "weekly" else signal["dimensions"]
     return {
         "symbol": symbol,
         "company_name": company_name,
@@ -224,10 +231,12 @@ def _ticker_row(
         ),
         "coverage": round(min(1.0, coverage), 2),
         "quality_components": {
+            "coverage": round(min(1.0, coverage), 2),
             "market_coverage": 1.0 if metrics else 0.0,
             "event_coverage": 1.0 if non_market_direct else 0.0,
             "fundamental_valid": fundamental_validation.is_valid,
             "freshness": freshness,
+            "signal_agreement": round(signal_agreement(quality_dimensions), 2),
         },
         "rationale": rationale,
         "evidence": evidence,
@@ -380,6 +389,9 @@ def _upcoming_events(items: list[SourceItem], *, report_date: str) -> list[dict[
                 "title": item.title,
                 "symbols": list(item.symbols),
                 "verification_status": verification_status,
+                "event_scope": (
+                    "macro_market" if item.raw.get("market_context") is True else "ticker"
+                ),
                 "source_ids": [item.id],
             }
         )

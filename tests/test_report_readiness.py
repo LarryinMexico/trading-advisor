@@ -69,6 +69,97 @@ def test_evidence_first_report_allows_controlled_synthesis_fallback(tmp_path: Pa
     assert validated["synthesis"] == fallback
 
 
+def test_push_requires_live_synthesis_and_expected_model(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    fallback = {
+        "provider": {
+            "name": "local",
+            "model": "no-investment-synthesis",
+            "live_api_enabled": False,
+            "fallback_reason": "contract failure",
+        }
+    }
+    payload["evidence_first_required"] = True
+    payload["investment_synthesis"] = fallback
+    payload["synthesis"] = fallback
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="fallback"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+            require_live_synthesis=True,
+            expected_synthesis_model="openai/gpt-oss-20b",
+        )
+
+    payload = _evidence_payload()
+    json_path, html_path = _write_report(tmp_path, payload)
+    with pytest.raises(ReportReadinessError, match="does not match"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+            require_live_synthesis=True,
+            expected_synthesis_model="openai/gpt-oss-20b",
+        )
+
+
+def test_readiness_rejects_intraday_bar_and_accepts_completed_session(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["report_date"] = "2026-07-10"
+    payload["generated_at"] = "2026-07-10T22:10:00+08:00"
+    payload["market_overview"]["completed_bar_cutoff"] = "2026-07-09"
+    for metrics in payload["market_overview"]["benchmarks"].values():
+        metrics["latest_date"] = "2026-07-10"
+    for row in payload["tickers"]:
+        row["market_metrics"]["latest_date"] = "2026-07-10"
+    for values in payload["market_overview"]["macro"].values():
+        values["date"] = "2026-07-10"
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    with pytest.raises(ReportReadinessError, match="未完成交易日"):
+        validate_report_for_email(
+            json_path=json_path,
+            html_path=html_path,
+            expected_report_type="daily",
+            expected_watchlist=["MSFT", "NVDA"],
+        )
+
+    payload["generated_at"] = "2026-07-11T04:15:00+08:00"
+    payload["market_overview"]["completed_bar_cutoff"] = "2026-07-10"
+    json_path, html_path = _write_report(tmp_path, payload)
+    assert validate_report_for_email(
+        json_path=json_path,
+        html_path=html_path,
+        expected_report_type="daily",
+        expected_watchlist=["MSFT", "NVDA"],
+    )
+
+
+def test_readiness_accepts_friday_bar_on_weekend(tmp_path: Path) -> None:
+    payload = _evidence_payload()
+    payload["report_date"] = "2026-07-11"
+    payload["generated_at"] = "2026-07-11T12:00:00-04:00"
+    payload["market_overview"]["completed_bar_cutoff"] = "2026-07-10"
+    for metrics in payload["market_overview"]["benchmarks"].values():
+        metrics["latest_date"] = "2026-07-10"
+    for row in payload["tickers"]:
+        row["market_metrics"]["latest_date"] = "2026-07-10"
+    for values in payload["market_overview"]["macro"].values():
+        values["date"] = "2026-07-10"
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    assert validate_report_for_email(
+        json_path=json_path,
+        html_path=html_path,
+        expected_report_type="daily",
+        expected_watchlist=["MSFT", "NVDA"],
+    )
+
+
 def test_evidence_first_report_rejects_fallback_with_stale_ai_content(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["evidence_first_required"] = True
@@ -534,8 +625,11 @@ def _evidence_payload() -> dict[str, object]:
     return {
         "report_type": "daily",
         "report_date": "2026-06-25",
+        "generated_at": "2026-06-26T05:00:00+08:00",
         "provider": {"name": "evidence-first"},
         "market_overview": {
+            "completed_bar_cutoff": "2026-06-25",
+            "session_basis": "completed_us_session",
             "regime": "risk-on",
             "benchmarks": {
                 symbol: {"latest_date": "2026-06-24", "return_1d_pct": 1.0} for symbol in core

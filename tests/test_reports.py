@@ -228,9 +228,9 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "市場環境" in html
     assert "報告生成 2026-07-06T17:36:57+08:00" in html
     assert "行情截至 2026-07-02" in html
-    assert "宏觀截至 2026-07-01" in html
-    assert "上一交易日收盤資料" in html
-    assert "不含盤前報價" in html
+    assert "宏觀最新資料至 2026-07-01" in html
+    assert "已完成交易日收盤" in html
+    assert "不含盤前與盤中即時報價" in html
     assert "上一交易日與市場驅動" in html
     assert "昨夜" not in html
     assert "觀察清單總覽" in html
@@ -388,6 +388,10 @@ def test_email_marks_controlled_synthesis_fallback_as_deterministic_only() -> No
 
     assert "AI 委員會本次不可用" in html
     assert "僅呈現已驗證資料" in html
+    assert "確定性市場摘要" in html
+    assert "風險摘要" in html
+    assert "AI 本次未產生觀察清單總覽" in html
+    assert "AI 本次未產生重點標的二階觀點" in html
     assert "本信僅包含通過 readiness 的確定性研究內容" in html
     assert fallback_reason not in html
 
@@ -407,6 +411,43 @@ def test_spy_score_summary_omits_self_relative_strength() -> None:
 
     assert "趨勢" in summary
     assert "20日相對報酬差" not in summary
+
+
+def test_email_renders_rule_labels_strategic_date_and_quality_components() -> None:
+    html = render_email_summary(
+        {
+            "report_type": "daily",
+            "report_date": "2026-07-10",
+            "generated_at": "2026-07-11T04:15:00+08:00",
+            "market_overview": {"regime": "neutral", "signals": {}},
+            "tickers": [
+                {
+                    "symbol": "JPM",
+                    "quant_stance": "buy",
+                    "signal_label": "rule_buy",
+                    "latest_weekly_stance": "buy",
+                    "latest_weekly_signal_label": "rule_buy",
+                    "latest_weekly_calibration_status": "unvalidated",
+                    "latest_weekly_report_date": "2026-07-04",
+                    "score": 25.0,
+                    "confidence": 0.8,
+                    "quality_components": {
+                        "coverage": 0.9,
+                        "freshness": 1.0,
+                        "signal_agreement": 0.75,
+                    },
+                    "market_metrics": {"latest_date": "2026-07-10"},
+                }
+            ],
+            "source_catalog": [],
+            "investment_synthesis": {"provider": {"fallback_reason": None, "model": "m"}},
+            "warnings": [],
+        }
+    )
+
+    assert "Tactical 規則 Buy / Strategic 規則 Buy（截至 2026-07-04）" in html
+    assert "資料／訊號高 80%" in html
+    assert "覆蓋 90% / 新鮮 100% / 方向一致 75%" in html
 
 
 def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() -> None:
@@ -451,6 +492,7 @@ def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() 
                 "title": "Producer Price Index release",
                 "symbols": [],
                 "verification_status": "confirmed",
+                "event_scope": "macro_market",
                 "source_ids": ["bls-ppi-2026-07-15"],
             }
         ],
@@ -475,6 +517,8 @@ def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() 
 
     assert "Producer Price Index release" in html
     assert "2026-07-15" in html
+    assert "宏觀市場事件" in html
+    assert "公布前不具方向性" in html
     assert "目前沒有已驗證的近期事件" not in html
 
 
@@ -723,8 +767,8 @@ def test_email_market_committee_uses_deterministic_macro_facts_over_model_view()
 
     html = render_email_summary(payload)
 
-    assert "10Y 4.55（Δ +0.07）" in html
-    assert "VIX 16.13（Δ +0.56）" in html
+    assert "10Y 4.55（2026-07-08）（Δ +0.07）" in html
+    assert "VIX 16.13（2026-07-08）（Δ +0.56）" in html
     assert "SPY 20日報酬 +1.10%" in html
     assert "收益率下降" not in html
     assert "VIX下降" not in html

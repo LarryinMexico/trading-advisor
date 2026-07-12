@@ -205,6 +205,45 @@ def test_delivery_service_does_not_send_unready_report(tmp_path: Path) -> None:
     assert smtp.sent_message["Subject"] == "[trading-advisor] 資料品質異常 - 2026-06-25"
 
 
+def test_push_model_mismatch_sends_quality_alert_and_raises(tmp_path: Path) -> None:
+    smtp = FakeSmtp()
+    json_path = tmp_path / "2026-06-25-daily-report.json"
+    html_path = tmp_path / "2026-06-25-daily-report.html"
+    json_path.write_text(
+        json.dumps(
+            {
+                "report_type": "daily",
+                "report_date": "2026-06-25",
+                "synthesis": {
+                    "provider": {
+                        "name": "groq",
+                        "model": "openai/gpt-oss-120b",
+                        "live_api_enabled": True,
+                        "fallback_reason": None,
+                    }
+                },
+                "tickers": [{"symbol": "MSFT", "evidence_sources": [{"provider": "sec"}]}],
+            }
+        )
+    )
+    html_path.write_text("<html><body>Daily</body></html>")
+
+    with pytest.raises(ReportReadinessError, match="does not match"):
+        deliver_generated_report(
+            report_type="daily",
+            json_path=json_path,
+            html_path=html_path,
+            expected_watchlist=["MSFT"],
+            settings=_settings(),
+            smtp_factory=lambda *_args, **_kwargs: smtp,
+            require_live_synthesis=True,
+            expected_synthesis_model="openai/gpt-oss-20b",
+        )
+
+    assert smtp.sent_message is not None
+    assert smtp.sent_message["Subject"] == "[trading-advisor] 資料品質異常 - 2026-06-25"
+
+
 def test_delivery_does_not_read_portfolio_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

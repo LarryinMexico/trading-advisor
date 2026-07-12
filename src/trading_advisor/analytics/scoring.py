@@ -232,14 +232,17 @@ def _confidence(
     coverage: float,
     freshness: float,
 ) -> float:
+    agreement = signal_agreement(dimensions)
+    return round(min(0.95, max(0.0, coverage * freshness * agreement)), 2)
+
+
+def signal_agreement(dimensions: Mapping[str, float]) -> float:
     non_zero = [value for value in dimensions.values() if value]
     if not non_zero:
-        agreement = 0.5
-    else:
-        positive = sum(value > 0 for value in non_zero)
-        negative = sum(value < 0 for value in non_zero)
-        agreement = max(positive, negative) / len(non_zero)
-    return round(min(0.95, max(0.0, coverage * freshness * agreement)), 2)
+        return 0.5
+    positive = sum(value > 0 for value in non_zero)
+    negative = sum(value < 0 for value in non_zero)
+    return max(positive, negative) / len(non_zero)
 
 
 def _clamp(value: float) -> float:

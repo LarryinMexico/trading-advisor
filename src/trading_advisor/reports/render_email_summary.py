@@ -59,16 +59,12 @@ def _data_scope_note(
     generated_at = str(payload.get("generated_at", payload.get("report_date", "unknown-date")))
     market_as_of = _latest_market_date(market, tickers)
     macro_as_of = _latest_macro_date(market)
-    qualifiers = []
-    if market_as_of and _date_part(generated_at) and market_as_of < _date_part(generated_at):
-        qualifiers.append("上一交易日收盤資料")
-    qualifiers.append("不含盤前報價")
     return (
         '<p class="note">'
         f"報告生成 {escape(generated_at)}；"
-        f"行情截至 {escape(market_as_of or '待確認')}；"
-        f"宏觀截至 {escape(macro_as_of or '待確認')}；"
-        f"{escape('，'.join(dict.fromkeys(qualifiers)))}；"
+        f"行情截至 {escape(market_as_of or '待確認')} 已完成交易日收盤；"
+        f"宏觀最新資料至 {escape(macro_as_of or '待確認')}；"
+        "不含盤前與盤中即時報價；"
         "內容為研究用途，不包含下單、部位大小或資產配置建議。</p>"
     )
 
@@ -158,7 +154,8 @@ def _market_section(
         cells.append(
             "<td>"
             f"<strong>{label}</strong><br>{_number(values.get('value'))}<br>"
-            f'<span class="muted">Δ {_number(values.get("change"))}</span>'
+            f'<span class="muted">Δ {_number(values.get("change"))}<br>'
+            f"{escape(str(values.get('date') or '日期待確認'))}</span>"
             "</td>"
         )
     leadership = sorted(
@@ -181,7 +178,8 @@ def _market_section(
             f'<p class="muted">前週環境：{escape(str(market["previous_regime"]))}；'
             f"本週變化：{escape(str(market.get('regime_change', 'changed')))}。</p>"
         )
-    committee = _deterministic_market_committee(market, view)
+    fallback = _is_synthesis_fallback(synthesis)
+    committee = _deterministic_market_committee(market, view, fallback=fallback)
     committee_lines = "".join(
         f"<li><strong>{label}</strong>：{escape(str(text))}</li>"
         for label, text in committee
@@ -198,12 +196,16 @@ def _market_section(
         + (f'<p class="muted">{escape(component_detail)}</p>' if component_detail else "")
         + (f'<p class="muted">{escape(uneven_line)}</p>' if uneven_line else "")
         + (
-            '<p class="muted">本段使用日線收盤與宏觀資料，不含盤前報價。</p>'
+            '<p class="muted">本段使用已完成交易日日線收盤與宏觀資料，不含盤前與盤中即時報價。</p>'
             if regime != "unknown"
             else ""
         )
-        + '<h3 class="committee-title">市場投資委員會</h3>'
-        f'<ul class="committee-list">{committee_lines or "<li>市場觀點資料不足。</li>"}</ul>'
+        + (
+            '<h3 class="committee-title">確定性市場摘要</h3>'
+            if fallback
+            else '<h3 class="committee-title">市場投資委員會</h3>'
+        )
+        + f'<ul class="committee-list">{committee_lines or "<li>市場觀點資料不足。</li>"}</ul>'
         f"{citations}"
         + (f'<table class="market-strip"><tr>{"".join(cells)}</tr></table>' if cells else "")
         + sector_line
@@ -215,6 +217,8 @@ def _market_section(
 def _deterministic_market_committee(
     market: dict[str, object],
     view: dict[str, object],
+    *,
+    fallback: bool,
 ) -> list[tuple[str, str]]:
     macro = _dict(market.get("macro"))
     benchmarks = _dict(market.get("benchmarks"))
@@ -223,7 +227,7 @@ def _deterministic_market_committee(
         values = _dict(macro.get(series_id))
         if values.get("value") is None:
             continue
-        part = f"{label} {_number(values.get('value'))}"
+        part = f"{label} {_number(values.get('value'))}（{values.get('date') or '日期待確認'}）"
         if values.get("change") is not None:
             part += f"（Δ {_signed_number(values.get('change'))}）"
         macro_parts.append(part)
@@ -246,7 +250,7 @@ def _deterministic_market_committee(
             "；".join(technical_parts) if technical_parts else "技術數值資料不足。",
         ),
         (
-            "Risk Chair",
+            "風險摘要" if fallback else "Risk Chair",
             "；".join(risk_parts) if risk_parts else "風險結論依上方市場訊號與資料品質判讀。",
         ),
     ]
@@ -278,6 +282,11 @@ def _watchlist_view_section(
 ) -> str:
     view = _dict(synthesis.get("watchlist_view"))
     if not view:
+        if _is_synthesis_fallback(synthesis):
+            return (
+                '<section class="panel"><h2>觀察清單總覽</h2>'
+                "<p>AI 本次未產生觀察清單總覽；請僅參考下方確定性量化資料。</p></section>"
+            )
         return (
             '<section class="panel"><h2>觀察清單總覽</h2>'
             "<p>目前沒有足夠證據形成整體觀察清單判斷。</p></section>"
@@ -303,6 +312,11 @@ def _focus_section(
     by_symbol = {str(row.get("symbol")): row for row in tickers}
     focus = [item for item in synthesis.get("focus_tickers", []) if isinstance(item, dict)][:3]
     if not focus:
+        if _is_synthesis_fallback(synthesis):
+            return (
+                '<section class="panel"><h2>重點標的委員會</h2>'
+                "<p>AI 本次未產生重點標的二階觀點。</p></section>"
+            )
         return (
             '<section class="panel"><h2>重點標的委員會</h2>'
             "<p>目前沒有足夠證據形成重點標的。</p></section>"
@@ -486,14 +500,14 @@ def _key_observations_section(
             f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
             f"<td>{escape(_divergence_label(row))}</td>"
             f'<td class="numeric">{_score_html(row.get("score"))}<br>'
-            f"{_quality_html(row.get('confidence'))}</td>"
+            f"{_quality_html(row.get('confidence'), row.get('quality_components'))}</td>"
             f"<td>{escape(str(row.get('trigger_condition') or '觀察條件不足。'))}</td>"
             f"<td>{escape(str(row.get('invalidation_condition') or '失效觀察不足。'))}</td>"
             "</tr>"
         )
     return (
         '<section class="panel"><h2>關鍵分歧與觀察條件</h2>'
-        '<p class="muted">以下為研究用觀察條件，不含盤前報價，'
+        '<p class="muted">以下為研究用觀察條件，不含盤前與盤中即時報價，'
         "不代表下單、部位大小或資產配置建議。</p>"
         '<table class="digest-table"><thead><tr><th>標的</th><th>分歧</th>'
         "<th>分數／品質</th><th>觀察條件</th><th>失效觀察</th></tr></thead>"
@@ -517,7 +531,7 @@ def _watchlist_section(
                 f"<td>{escape(str(row.get('stance_change', 'new')))}</td>"
             )
         else:
-            strategic = escape(str(row.get("latest_weekly_stance") or "尚無週報"))
+            strategic = escape(_strategic_label(row))
             stance_value = f"{stance_value} / {strategic}"
         score_details = _score_driver_summary(row, weekly=weekly)
         rows.append(
@@ -526,7 +540,8 @@ def _watchlist_section(
             f"<td>{stance_value}</td>"
             f"{comparison}"
             f'<td class="numeric">{_score_html(row.get("score"))}{score_details}</td>'
-            f'<td class="numeric">{_quality_html(row.get("confidence"))}</td>'
+            '<td class="numeric">'
+            f"{_quality_html(row.get('confidence'), row.get('quality_components'))}</td>"
             '<td class="numeric">'
             f"{_signed_pct_html(_metric(metrics, 'return_1d', 'return_1d_pct'))}</td>"
             '<td class="numeric">'
@@ -588,14 +603,19 @@ def _catalyst_section(
             '<section class="panel"><h2>今日與未來七日事件</h2>'
             "<p>目前沒有已驗證的近期事件。</p></section>"
         )
-    lines = [
-        f"<li><strong>{escape(str(item.get('date', '待確認')))}</strong> "
-        f"{escape(str(item.get('title', '')))}"
-        f"{_event_symbols_text(item.get('symbols'))}"
-        f"{_event_status_text(item.get('verification_status'))}"
-        f"{_citation_links(item.get('source_ids'), sources)}</li>"
-        for item in catalysts
-    ]
+    lines = []
+    for item in catalysts:
+        macro_market = item.get("event_scope") == "macro_market"
+        scope = "宏觀市場事件：" if macro_market else ""
+        direction_note = "；公布前不具方向性" if macro_market else ""
+        symbols = "" if macro_market else _event_symbols_text(item.get("symbols"))
+        lines.append(
+            f"<li><strong>{escape(str(item.get('date', '待確認')))}</strong> "
+            f"{scope}{escape(str(item.get('title', '')))}"
+            f"{symbols}{escape(direction_note)}"
+            f"{_event_status_text(item.get('verification_status'))}"
+            f"{_citation_links(item.get('source_ids'), sources)}</li>"
+        )
     return f'<section class="panel"><h2>今日與未來七日事件</h2><ul>{"".join(lines)}</ul></section>'
 
 
@@ -757,19 +777,24 @@ def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
         "macro": "宏觀",
     }
     symbol = str(row.get("symbol", "")).upper()
-    contributions = [
-        (name, float(value) * weights[name])
-        for name, value in dimensions.items()
-        if name in weights
-        and not (symbol == "SPY" and name == "relative_strength")
-        and isinstance(value, int | float)
-        and value
+    active_names = [
+        name
+        for name in weights
+        if not (not weekly and symbol == "SPY" and name == "relative_strength")
     ]
-    positive = sorted((item for item in contributions if item[1] > 0), key=lambda item: -item[1])
-    negative = sorted((item for item in contributions if item[1] < 0), key=lambda item: item[1])
+    active_weight = sum(weights[name] for name in active_names)
+    contributions = [
+        (name, round(float(dimensions.get(name, 0)) * weights[name] / active_weight, 2))
+        for name in active_names
+        if isinstance(dimensions.get(name), int | float) and dimensions.get(name)
+    ]
+    if contributions and isinstance(row.get("score"), int | float):
+        difference = round(_float(row.get("score")) - sum(value for _, value in contributions), 2)
+        name, value = contributions[-1]
+        contributions[-1] = (name, round(value + difference, 2))
     parts = [
-        *(f"+{labels.get(name, name)} {value:.1f}" for name, value in positive[:2]),
-        *(f"{labels.get(name, name)} {value:.1f}" for name, value in negative[:2]),
+        f"{'+' if value > 0 else ''}{labels.get(name, name)} {value:.2f}"
+        for name, value in contributions
     ]
     return f'<br><span class="muted">{" / ".join(parts)}</span>' if parts else ""
 
@@ -790,10 +815,10 @@ def _has_tactical_strategic_divergence(row: dict[str, object]) -> bool:
 
 
 def _divergence_label(row: dict[str, object]) -> str:
-    tactical = _effective_quant_stance(row)
-    strategic = str(row.get("latest_weekly_stance") or "").strip()
-    if strategic and strategic not in {"尚無週報", "new"}:
-        return f"Tactical {tactical} / Strategic {strategic}"
+    tactical = _signal_label_text(row.get("signal_label"), _effective_quant_stance(row))
+    strategic = _strategic_label(row)
+    if strategic != "Strategic 尚無週報":
+        return f"Tactical {tactical} / {strategic}"
     return f"Tactical {tactical}"
 
 
@@ -883,9 +908,9 @@ def _score_html(value: object) -> str:
     return f'<span class="score {class_name}">{score:,.2f}</span>'
 
 
-def _quality_html(value: object) -> str:
+def _quality_html(value: object, components: object = None) -> str:
     if not isinstance(value, int | float):
-        return '<span class="quality quality-low">品質 -</span>'
+        return '<span class="quality quality-low">資料／訊號 -</span>'
     quality = float(value)
     if quality >= 0.75:
         class_name = "quality-high"
@@ -896,7 +921,56 @@ def _quality_html(value: object) -> str:
     else:
         class_name = "quality-low"
         label = "低"
-    return f'<span class="quality {class_name}">品質{label} {_percent(value)}</span>'
+    detail = ""
+    values = _dict(components)
+    if values:
+        coverage = values.get("coverage")
+        if not isinstance(coverage, int | float):
+            coverage_parts = [
+                _float(values.get("market_coverage")),
+                _float(values.get("event_coverage")),
+                1.0 if values.get("fundamental_valid") is True else 0.0,
+            ]
+            coverage = sum(coverage_parts) / len(coverage_parts)
+        detail = (
+            f'<br><span class="muted">覆蓋 {_percent(coverage)} / '
+            f"新鮮 {_percent(values.get('freshness'))} / "
+            f"方向一致 {_percent(values.get('signal_agreement'))}</span>"
+        )
+    return f'<span class="quality {class_name}">資料／訊號{label} {_percent(value)}</span>{detail}'
+
+
+def _signal_label_text(label: object, fallback: str) -> str:
+    return {
+        "buy": "Buy",
+        "sell": "Sell",
+        "watch": "Watch",
+        "rule_buy": "規則 Buy",
+        "rule_sell": "規則 Sell",
+        "rule_watch": "規則 Watch",
+        "strong": "偏強",
+        "weak": "偏弱",
+        "neutral": "中性",
+    }.get(str(label or ""), fallback.title())
+
+
+def _strategic_label(row: dict[str, object]) -> str:
+    stance = str(row.get("latest_weekly_stance") or "").strip()
+    if not stance or stance == "new":
+        return "Strategic 尚無週報"
+    signal_label = row.get("latest_weekly_signal_label")
+    calibration = str(row.get("latest_weekly_calibration_status") or "")
+    if not signal_label and calibration in {"unvalidated", "insufficient"}:
+        signal_label = f"rule_{stance}"
+    label = _signal_label_text(signal_label, stance)
+    report_date = str(row.get("latest_weekly_report_date") or "").strip()
+    suffix = f"（截至 {report_date}）" if report_date else ""
+    return f"Strategic {label}{suffix}"
+
+
+def _is_synthesis_fallback(synthesis: dict[str, object]) -> bool:
+    provider = _dict(synthesis.get("provider"))
+    return provider.get("fallback_reason") not in {None, ""}
 
 
 def _percent(value: object) -> str:

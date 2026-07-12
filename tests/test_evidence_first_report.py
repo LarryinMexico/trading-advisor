@@ -282,6 +282,7 @@ def test_payload_builds_deterministic_upcoming_events_from_source_catalog() -> N
             "title": "Producer Price Index release",
             "symbols": [],
             "verification_status": "confirmed",
+            "event_scope": "macro_market",
             "source_ids": ["bls-ppi-2026-07-15"],
         }
     ]

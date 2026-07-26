@@ -46,9 +46,11 @@ PER_TICKER_MAX_ITEMS = 20
 GROQ_FOCUS_TICKER_LIMIT = 1
 # See the comment at the plan_batches() call site: Gemini's structured-output
 # schema validator rejects a per_ticker array sized for a large batch with a
-# bare 400, independent of token budget. 3 is a conservative value from
-# limited empirical testing, not a documented Gemini limit.
-GEMINI_BATCH_SIZE_TARGET = 3
+# bare 400, independent of token budget. Confirmed live: maxItems=2 -> 200 OK,
+# maxItems=3 -> 400 (2026-07-26 workflow_dispatch run), maxItems=8/20 -> 400.
+# 2 is the only value confirmed to work; treat it as the ceiling until a wider
+# value is re-verified, not just a conservative guess.
+GEMINI_BATCH_SIZE_TARGET = 2
 EVENT_CLAIM_TERMS = {
     "approval",
     "contract",

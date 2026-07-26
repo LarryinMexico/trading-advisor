@@ -145,10 +145,11 @@ scope (`ticker_symbols`) and by provider:
   of Groq's 50-character squeeze, since Gemini's free tier has real context headroom. Only the
   first batch's `market_view`/`market_drivers`/`watchlist_view`/`catalysts`/`risk_summary` are kept;
   later batches contribute `per_ticker` entries only, which are merged by symbol. Batch size is
-  capped at `GEMINI_BATCH_SIZE_TARGET` (conservatively 3, from limited empirical testing) rather
-  than `plan_batches`' own default of 8: Gemini's structured-output schema validator was found to
-  reject a `per_ticker` array sized for a bigger batch with a bare 400 `INVALID_ARGUMENT` --
-  independent of prompt token count, so `plan_batches`' token accounting alone can't catch it.
+  capped at `GEMINI_BATCH_SIZE_TARGET` (2, the only value confirmed live to work -- maxItems=3
+  still 400'd in a 2026-07-26 production run) rather than `plan_batches`' own default of 8:
+  Gemini's structured-output schema validator was found to reject a `per_ticker` array sized for
+  a bigger batch with a bare 400 `INVALID_ARGUMENT` -- independent of prompt token count, so
+  `plan_batches`' token accounting alone can't catch it.
   `build_investment_schema` always scopes the request schema's `per_ticker.maxItems` to the
   batch's own symbol count for this reason (never the full `PER_TICKER_MAX_ITEMS` ceiling, which
   only bounds the *response* validators).

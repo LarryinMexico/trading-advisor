@@ -1419,8 +1419,8 @@ def test_gemini_batches_cap_at_the_empirical_schema_limit_not_the_token_budget(
     assert synthesis["provider"]["fallback_reason"] is None
     assert len(synthesis["per_ticker"]) == len(symbols)
     assert batch_sizes, "expected at least one batched request"
-    assert all(size <= 3 for size in batch_sizes)
-    assert len(batch_sizes) > 1, "5 symbols at a target of 3 must span more than one batch"
+    assert all(size <= 2 for size in batch_sizes)
+    assert len(batch_sizes) > 1, "5 symbols at a target of 2 must span more than one batch"
 
 
 def test_gemini_batch_failure_falls_back_without_partial_synthesis(monkeypatch) -> None:

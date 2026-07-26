@@ -300,6 +300,34 @@ def test_evidence_index_does_not_duplicate_structured_sources() -> None:
     assert "source:news-nvda" in evidence
 
 
+def test_evidence_index_includes_every_payload_ticker_when_ticker_symbols_is_omitted() -> None:
+    # readiness.py revalidates a finished report by calling build_evidence_index(payload)
+    # with no ticker_symbols -- it must fall back to every ticker in the payload, not just
+    # SPY, or every non-SPY per_ticker technical citation looks unknown at send time even
+    # though the same evidence was valid when the model was prompted.
+    payload = {
+        "market_overview": {},
+        "tickers": [
+            {
+                "symbol": "NBIS",
+                "market_metrics": {"return_20d": 4.0},
+            }
+        ],
+        "source_catalog": [
+            {
+                "id": "market-nbis",
+                "source_type": "market",
+                "symbols": ["NBIS"],
+                "title": "NBIS market data",
+            }
+        ],
+    }
+
+    evidence = build_evidence_index(payload)
+
+    assert "technical:NBIS:return_20d" in evidence
+
+
 def test_investment_prompt_disallows_confirmed_without_explicit_causal_source() -> None:
     prompt = build_investment_prompt(
         {

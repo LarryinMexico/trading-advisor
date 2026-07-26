@@ -472,7 +472,9 @@ def build_evidence_index(
                     observation_only=series != "VIXCLS" and not (has_growth and has_inflation),
                 )
 
-    focus = {"SPY", *(ticker_symbols or [])}
+    if ticker_symbols is None:
+        ticker_symbols = _all_ticker_symbols(payload)
+    focus = {"SPY", *ticker_symbols}
     for row in payload.get("tickers", []):
         if not isinstance(row, dict):
             continue

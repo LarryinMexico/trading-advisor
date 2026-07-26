@@ -370,6 +370,53 @@ def test_evidence_first_daily_rejects_ineligible_fundamental_claim(tmp_path: Pat
         )
 
 
+def test_evidence_first_daily_accepts_same_symbol_technical_citation_for_non_spy_ticker(
+    tmp_path: Path,
+) -> None:
+    # Regression: build_evidence_index(payload) is called with no ticker_symbols at
+    # send-time revalidation. It must still recognize a non-SPY ticker's own technical
+    # evidence, not just SPY's, or every legitimately-cited per_ticker technical claim is
+    # rejected as an unknown evidence ref right before delivery.
+    payload = _evidence_payload()
+    payload["source_catalog"].append(
+        {
+            "id": "market-nvda",
+            "provider": "twelve-data",
+            "source_type": "market",
+            "symbols": ["NVDA"],
+            "title": "NVDA market data",
+            "url": "https://example.com/nvda",
+        }
+    )
+    nvda_row = next(row for row in payload["tickers"] if row["symbol"] == "NVDA")
+    nvda_row["market_metrics"]["return_20d"] = 5.0
+    nvda_row["evidence_sources"] = [{"source_id": "market-nvda", "provider": "twelve-data"}]
+    payload["investment_synthesis"]["per_ticker"] = [
+        {
+            "symbol": "NVDA",
+            "status": "supported",
+            "qualitative_view": "neutral",
+            "thesis": "技術面動能延續。",
+            "bull_points": [],
+            "bear_points": [],
+            "catalysts": [],
+            "risk_flags": [],
+            "evidence_refs": ["technical:NVDA:return_20d"],
+            "source_ids": ["market-nvda"],
+        }
+    ]
+    json_path, html_path = _write_report(tmp_path, payload)
+
+    validated = validate_report_for_email(
+        json_path=json_path,
+        html_path=html_path,
+        expected_report_type="daily",
+        expected_watchlist=["MSFT", "NVDA"],
+    )
+
+    assert validated["report_type"] == "daily"
+
+
 def test_evidence_first_daily_rejects_directional_ambiguous_news(tmp_path: Path) -> None:
     payload = _evidence_payload()
     payload["source_catalog"].append(

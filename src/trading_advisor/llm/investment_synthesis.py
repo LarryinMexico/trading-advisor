@@ -724,6 +724,7 @@ def add_investment_synthesis_to_payload(
         # exactly the class of failure this run just hit). Reusing `model`
         # here would be wrong: it names a Gemini model, and sending that
         # string to Groq's API would just be a different failure.
+        primary_error = error
         try:
             groq_selected = select_provider(provider_config, "groq")
         except ValueError:
@@ -737,6 +738,16 @@ def add_investment_synthesis_to_payload(
             )
             if groq_synthesis is not None:
                 synthesis, error = groq_synthesis, None
+                # A successful Groq fallback is otherwise silent: fallback_reason
+                # on the final provider block stays None (Groq itself didn't
+                # fail), so nothing else records that Gemini was attempted and
+                # failed first. Surface it as a warning so a run that silently
+                # degrades every day is visible in the email/JSON instead of
+                # only in ops logs no one is tailing.
+                payload["warnings"] = [
+                    *payload.get("warnings", []),
+                    f"Gemini request failed, fell back to Groq: {primary_error}",
+                ]
             else:
                 error = groq_error or error
 

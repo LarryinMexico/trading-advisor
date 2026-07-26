@@ -1496,6 +1496,11 @@ def test_gemini_failure_automatically_falls_back_to_groq_when_configured(monkeyp
     assert synthesis["provider"]["model"] == "openai/gpt-oss-120b"
     assert synthesis["provider"]["live_api_enabled"] is True
     assert synthesis["provider"]["fallback_reason"] is None
+    # A silent Groq recovery must still leave a trace: the final provider
+    # block looks clean (fallback_reason=None), so without this the fact
+    # that Gemini failed first would never surface anywhere.
+    assert any("Gemini request failed" in warning for warning in payload["warnings"])
+    assert any("model retired: 404" in warning for warning in payload["warnings"])
 
 
 def test_no_groq_configured_still_falls_back_to_local_after_gemini_fails(monkeypatch) -> None:

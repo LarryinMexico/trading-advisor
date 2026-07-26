@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 from datetime import date, datetime
-from urllib.request import Request, urlopen
+from urllib.error import URLError
 
 from trading_advisor.models import SourceItem
+from trading_advisor.net import RetryExhaustedError, RetryPolicy, http_get_text
 
 MARKET_RELEVANT_EVENTS = (
     "consumer price index",
@@ -61,14 +62,14 @@ def request_bls_calendar(*, timeout: float = 20.0) -> str:
     )
     if not user_agent:
         raise OSError("BLS contact User-Agent is required")
-    request = Request(
-        BLS_CALENDAR_URL,
-        headers={"User-Agent": user_agent, "Accept": "text/calendar"},
-    )
     try:
-        with urlopen(request, timeout=timeout) as response:
-            return response.read().decode("utf-8")
-    except Exception as exc:
+        return http_get_text(
+            BLS_CALENDAR_URL,
+            headers={"User-Agent": user_agent, "Accept": "text/calendar"},
+            timeout=timeout,
+            policy=RetryPolicy(),
+        )
+    except (URLError, TimeoutError, RetryExhaustedError) as exc:
         raise OSError("BLS calendar request failed") from exc
 
 

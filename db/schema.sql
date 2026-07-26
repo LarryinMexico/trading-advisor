@@ -86,6 +86,15 @@ CREATE TABLE IF NOT EXISTS fundamental_snapshot (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS http_cache (
+  cache_key TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  fetched_at TEXT NOT NULL,
+  ttl_seconds INTEGER NOT NULL,
+  status_code INTEGER NOT NULL,
+  body BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS provider_run (
   run_id TEXT NOT NULL,
   provider TEXT NOT NULL,

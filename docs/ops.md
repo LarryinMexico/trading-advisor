@@ -11,11 +11,16 @@ uv run ruff check .
 uv run ruff format --check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python scripts/check_live_sources.py --all
-uv run python scripts/run_daily.py --use-live-data --use-llm --llm-provider groq \
-  --llm-model openai/gpt-oss-120b
-uv run python scripts/run_weekly.py --use-llm --llm-provider groq \
-  --llm-model openai/gpt-oss-120b
+uv run python scripts/run_daily.py --use-live-data --use-llm \
+  --llm-model gemini-3.5-flash
+uv run python scripts/run_weekly.py --use-llm \
+  --llm-model gemini-3.5-flash
 ```
+
+`--llm-provider` defaults to `config/providers.yml`'s `default_llm_provider` (currently `gemini`),
+so it can be omitted for the normal Gemini path; pass `--llm-provider groq --llm-model
+openai/gpt-oss-120b` to force the single-ticker Groq fallback path explicitly (for example, when
+`GEMINI_API_KEY` is not set locally).
 
 ## Optional live data
 
@@ -52,8 +57,7 @@ the latest seven calendar days from SQLite and does not call live data providers
 uv run python scripts/run_weekly.py \
   --report-date 2026-06-25 \
   --use-llm \
-  --llm-provider groq \
-  --llm-model openai/gpt-oss-120b
+  --llm-model gemini-3.5-flash
 ```
 
 ## Optional LLM synthesis
@@ -80,10 +84,23 @@ Provider examples:
 ```bash
 GROQ_API_KEY=...
 GEMINI_API_KEY=...
-LLM_MODEL_REPORT=openai/gpt-oss-120b
+LLM_MODEL_REPORT=gemini-3.5-flash
 ALLOW_LIVE_API=true
 MAX_LLM_REQUESTS_PER_RUN=1
 ```
+
+`MAX_LLM_REQUESTS_PER_RUN` caps retry attempts *per batch request*, not the total number of HTTP
+calls in a run. Gemini requests are split into as many batches as `llm/budget.py::plan_batches`
+estimates fit under `config/providers.yml`'s `tokens_per_minute_budget`, so a full 16-ticker
+watchlist run typically issues more than one Gemini call even at `MAX_LLM_REQUESTS_PER_RUN=1`; the
+env var only bounds how many times *each* batch retries a contract-validation failure before giving
+up. Groq never batches (one ticker per run), so this distinction does not apply there.
+
+The actual free-tier `requests_per_minute`/`tokens_per_minute_budget` numbers live only in
+`config/providers.yml`'s `gemini` block (with a comment pointing at Google's current rate-limit
+page) rather than duplicated here, since Google changes them without notice and a second copy in
+prose is a second thing that goes stale. Check that file, not this doc, for the numbers currently
+in effect.
 
 Then run one provider command:
 
@@ -100,15 +117,17 @@ run Ollama elsewhere.
 If the provider call fails or returns invalid JSON, the report falls back to local deterministic
 synthesis.
 
-Before asking the main report pipeline to use Groq, check which models are available to your
-current key:
+Before asking the main report pipeline to use a live provider, check which models are available to
+your current key(s):
 
 ```bash
-uv run python scripts/check_groq_models.py
+uv run python scripts/check_llm_models.py
 ```
 
-The script calls Groq `/models` and then sends a minimal chat completion probe for each
-candidate. It does not print the API key.
+The script checks whichever of `GROQ_API_KEY`/`GEMINI_API_KEY` is set (or pass `--provider groq` /
+`--provider gemini` to require one explicitly), calling each provider's `/models` listing endpoint
+and then sending a minimal completion probe for each candidate model. It does not print the API
+key.
 
 ## Secrets
 
@@ -137,14 +156,12 @@ Send a local daily or weekly report:
 uv run python scripts/run_daily.py \
   --use-live-data \
   --use-llm \
-  --llm-provider groq \
-  --llm-model openai/gpt-oss-120b \
+  --llm-model gemini-3.5-flash \
   --send-email
 
 uv run python scripts/run_weekly.py \
   --use-llm \
-  --llm-provider groq \
-  --llm-model openai/gpt-oss-120b \
+  --llm-model gemini-3.5-flash \
   --send-email
 ```
 
@@ -162,11 +179,24 @@ failed production gate sends a sanitized data-quality email and exits nonzero.
 - Manual `workflow_dispatch` for either report type.
 - Automatic live daily generation, readiness validation, and review email after relevant pushes
   to `main`.
-- Push review runs use Groq `openai/gpt-oss-20b` during the first content-validation stage and do
-  not publish SQLite/calibration state artifacts. Scheduled/manual runs retain
-  `openai/gpt-oss-120b`.
-- SQLite state retention for 30 days.
+- Push review runs stay pinned to Groq `openai/gpt-oss-20b` during the first content-validation
+  stage and do not publish SQLite/calibration state artifacts. Scheduled/manual runs use Gemini
+  `gemini-3.5-flash` (the `config/providers.yml` default) for full-watchlist qualitative coverage,
+  falling back to Groq only if Gemini is unavailable or exhausts its retry budget.
+- SQLite state retention for 30 days (`trading-advisor-state`, restored automatically at the
+  start of the next scheduled/manual run).
+- A separate gzip-compressed `data/app.db` snapshot (`trading-advisor-db-snapshot`) retained for
+  90 days as a manual recovery backstop if the 30-day rolling state artifact ever expires or the
+  restore chain breaks across several failed runs. See "Cold-start / disaster recovery" below.
 - JSON/HTML report artifact retention for 14 days.
+- The Saturday weekly run (never daily or push) re-runs `scripts/calibrate_quant_scores.py
+  --fetch-live --model-version deterministic-quant-v1` before generating that week's report,
+  refreshing `data/artifacts/quant-calibration-latest.json` and re-uploading it as the
+  `quant-calibration-latest` artifact. This is what makes the stale-manifest fail-closed in
+  `analytics/calibration.py` self-heal: without a weekly refresh, the restored manifest only ever
+  gets older until it expires into `stale` (treated the same as `failed` -- watch-only). The step
+  runs with `continue-on-error: true`; a failed refresh just leaves that week's report using the
+  previously restored manifest rather than blocking generation or delivery.
 
 `.github/workflows/ci.yml` runs Ruff, formatting, pytest, and fixture sample-report generation on
 every pull request and push to `main`. It does not use repository secrets or live providers.
@@ -175,6 +205,7 @@ Add private repository secrets:
 
 ```bash
 gh secret set GROQ_API_KEY --body "$GROQ_API_KEY"
+gh secret set GEMINI_API_KEY --body "$GEMINI_API_KEY"
 gh secret set SEC_USER_AGENT --body "$SEC_USER_AGENT"
 gh secret set TWELVE_DATA_API_KEY --body "$TWELVE_DATA_API_KEY"
 gh secret set FINNHUB_API_KEY --body "$FINNHUB_API_KEY"
@@ -199,3 +230,55 @@ email. If generation, readiness, or SMTP delivery fails, the workflow is marked 
 available diagnostics remain private in Actions artifacts.
 
 Codex Automation remains explicitly out of scope.
+
+## Historical data backfill (calibration)
+
+`data/app.db` accumulates daily bars through the live pipeline over time, but factor
+calibration needs deep, broad history that the daily run alone won't build quickly: 10+ years
+per symbol, across the watchlist plus a much larger calibration-only universe
+(`config/calibration_universe.yml`, ~100 large-cap symbols; see the comments in that file for
+why it exists). `scripts/backfill_history.py` fills that gap in one pass, without touching the
+live daily/weekly report path:
+
+```bash
+# Stooq full-history backfill only (no API key required, safe default):
+uv run python scripts/backfill_history.py
+
+# Also backfill the watchlist from Twelve Data (outputsize=5000, opt-in via budget):
+uv run python scripts/backfill_history.py --max-twelve-data-credits 20
+```
+
+What it does:
+
+- Fetches full Stooq history (`collectors/stooq.py::collect_stooq_daily_history`) for every
+  symbol in the watchlist, `market_universe.yml`, and `calibration_universe.yml`, tagged
+  `provider="stooq-backfill"`.
+- If `TWELVE_DATA_API_KEY` is set and `--max-twelve-data-credits` is above 0, also re-fetches the
+  watchlist from Twelve Data at `outputsize=5000`, tagged `provider="twelve-data"` (the same tag
+  live collection uses).
+- Where both providers cover the same symbol/date, it does **not** discard either row --
+  `market_bar`'s primary key is `(symbol, date, provider)`, so both are kept for lineage/audit.
+  `db.py::load_market_bars` already prefers `twelve-data` over `stooq`/`stooq-backfill` on read,
+  so this is safe: the live report path is unaffected, and calibration gets the deepest available
+  history. Overlapping closes that differ by more than 1% are printed as data-quality warnings
+  (worth a look, but do not block the backfill).
+- Bars are upserted idempotently; re-running the script is always safe.
+
+Run it once to seed history, then periodically (e.g. after adding symbols to
+`calibration_universe.yml`) to extend coverage. It is a manual/local operation, not part of the
+scheduled workflow, since it is a one-shot seeding step rather than something that needs to run
+daily.
+
+### Cold-start / disaster recovery
+
+If `data/app.db` is ever lost (expired 30-day state artifact, corrupted database, fresh clone):
+
+1. Download the latest `trading-advisor-db-snapshot` artifact from a recent `scheduled-reports`
+   run (`gh run download <run-id> -n trading-advisor-db-snapshot`), then
+   `gunzip -c app.db.gz > data/app.db` to restore the most recent daily-pipeline state.
+2. If no snapshot artifact is available at all (e.g. past the 90-day retention window), start
+   from an empty database and run `uv run python scripts/backfill_history.py
+   --max-twelve-data-credits 20` to rebuild deep history from scratch. This is a few minutes of
+   network I/O, not a multi-day recovery.
+3. Either way, let the next scheduled run proceed normally -- it uploads a fresh
+   `trading-advisor-state` artifact and compressed snapshot automatically.

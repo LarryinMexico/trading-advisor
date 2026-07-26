@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from urllib.parse import urlencode
 
 from trading_advisor.analytics.fundamental_validation import validate_fundamental_snapshot
 from trading_advisor.analytics.fundamentals import enrich_snapshot_valuation
@@ -38,7 +41,12 @@ from trading_advisor.models import (
     ProviderRun,
     SourceItem,
 )
+from trading_advisor.net import cached_fetch
 from trading_advisor.settings import MarketUniverseConfig, SymbolConfig
+
+FINNHUB_CACHE_TTL_SECONDS = 60 * 60
+FRED_CACHE_TTL_SECONDS = 12 * 60 * 60
+BLS_CACHE_TTL_SECONDS = 12 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -155,6 +163,7 @@ def collect_research_data(
     generated_at: datetime,
     cached_market_caps: dict[str, float] | None = None,
     cached_fundamentals: dict[str, FundamentalSnapshot] | None = None,
+    conn: sqlite3.Connection | None = None,
 ) -> ResearchCollectionResult:
     market_symbols = list(dict.fromkeys([*watchlist, *universe.all_symbols]))
     market = collect_market_data(
@@ -173,6 +182,7 @@ def collect_research_data(
         symbol_config=symbol_config,
         report_date=report_date,
         cached_market_caps=cached_market_caps or {},
+        conn=conn,
     )
     items.extend(finnhub_items)
     warnings.extend(finnhub_warnings)
@@ -198,12 +208,13 @@ def collect_research_data(
     fred_items, fred_health, fred_warnings = _collect_fred(
         universe,
         report_date=report_date,
+        conn=conn,
     )
     items.extend(fred_items)
     warnings.extend(fred_warnings)
     health.append(fred_health)
 
-    bls_items, bls_health, bls_warnings = _collect_bls(report_date=report_date)
+    bls_items, bls_health, bls_warnings = _collect_bls(report_date=report_date, conn=conn)
     items.extend(bls_items)
     warnings.extend(bls_warnings)
     health.append(bls_health)
@@ -283,6 +294,7 @@ def _collect_finnhub(
     symbol_config: SymbolConfig,
     report_date: str,
     cached_market_caps: dict[str, float],
+    conn: sqlite3.Connection | None = None,
 ) -> tuple[list[SourceItem], dict[str, float], ProviderRun, list[str]]:
     api_key = os.environ.get("FINNHUB_API_KEY", "")
     budget = _env_budget("MAX_FINNHUB_REQUESTS_PER_RUN", 0)
@@ -299,13 +311,28 @@ def _collect_finnhub(
         nonlocal requests_used, succeeded
         if not api_key or requests_used >= budget:
             return None
-        requests_used += 1
+        cache_key = f"finnhub:{endpoint}:{urlencode(sorted(params.items()))}"
+
+        def _fetch() -> bytes:
+            return json.dumps(
+                request_finnhub_json(endpoint, api_key=api_key, params=params)
+            ).encode("utf-8")
+
         try:
-            payload = request_finnhub_json(endpoint, api_key=api_key, params=params)
+            result = cached_fetch(
+                conn,
+                provider="finnhub",
+                cache_key=cache_key,
+                fetch=_fetch,
+                ttl_seconds=FINNHUB_CACHE_TTL_SECONDS,
+            )
         except FinnhubError:
+            requests_used += 1
             return None
+        if not result.from_cache:
+            requests_used += 1
         succeeded += 1
-        return payload
+        return json.loads(result.body)
 
     for symbol in watchlist:
         payload = request(
@@ -428,6 +455,7 @@ def _collect_fred(
     universe: MarketUniverseConfig,
     *,
     report_date: str,
+    conn: sqlite3.Connection | None = None,
 ) -> tuple[list[SourceItem], ProviderRun, list[str]]:
     api_key = os.environ.get("FRED_API_KEY", "")
     budget = _env_budget("MAX_FRED_REQUESTS_PER_RUN", 0)
@@ -437,12 +465,28 @@ def _collect_fred(
     for series_id, series_name in universe.fred_series.items():
         if not api_key or requests_used >= budget:
             break
-        requests_used += 1
+        cache_key = f"fred:{series_id}"
+
+        def _fetch(series_id: str = series_id) -> bytes:
+            return json.dumps(request_fred_observations(series_id, api_key=api_key)).encode("utf-8")
+
         try:
-            payload = request_fred_observations(series_id, api_key=api_key)
-            items.append(parse_fred_observations(series_id, series_name, payload))
+            result = cached_fetch(
+                conn,
+                provider="fred",
+                cache_key=cache_key,
+                fetch=_fetch,
+                ttl_seconds=FRED_CACHE_TTL_SECONDS,
+            )
+            was_cached = result.from_cache
+            item = parse_fred_observations(series_id, series_name, json.loads(result.body))
         except FredError:
+            requests_used += 1
             warnings.append(f"FRED series unavailable: {series_id}.")
+            continue
+        if not was_cached:
+            requests_used += 1
+        items.append(item)
     expected = len(universe.fred_series)
     if not api_key:
         warnings.append("FRED is not configured.")
@@ -470,13 +514,20 @@ def _collect_fred(
 def _collect_bls(
     *,
     report_date: str,
+    conn: sqlite3.Connection | None = None,
 ) -> tuple[list[SourceItem], ProviderRun, list[str]]:
     report_day = date.fromisoformat(report_date)
     warnings: list[str] = []
     try:
-        text = request_bls_calendar()
+        result = cached_fetch(
+            conn,
+            provider="bls",
+            cache_key="bls:calendar",
+            fetch=lambda: request_bls_calendar().encode("utf-8"),
+            ttl_seconds=BLS_CACHE_TTL_SECONDS,
+        )
         items = parse_bls_calendar(
-            text,
+            result.body.decode("utf-8"),
             window_start=report_date,
             window_end=(report_day + timedelta(days=7)).isoformat(),
         )

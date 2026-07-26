@@ -3,7 +3,9 @@ import json
 import pytest
 
 from trading_advisor.llm.investment_synthesis import (
+    GROQ_FOCUS_TICKER_LIMIT,
     INVESTMENT_SYNTHESIS_SCHEMA,
+    PER_TICKER_MAX_ITEMS,
     add_investment_synthesis_to_payload,
     build_evidence_index,
     build_investment_prompt,
@@ -14,7 +16,7 @@ from trading_advisor.llm.providers import ProviderCallError
 from trading_advisor.settings import ProviderConfig, ProviderDefinition
 
 
-def test_investment_synthesis_accepts_chinese_cited_dual_track_judgment() -> None:
+def test_investment_synthesis_accepts_chinese_cited_per_ticker_judgment() -> None:
     parsed = parse_investment_synthesis(
         json.dumps(_valid_response(), ensure_ascii=False),
         valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
@@ -23,8 +25,9 @@ def test_investment_synthesis_accepts_chinese_cited_dual_track_judgment() -> Non
     )
 
     assert parsed["market_view"]["regime"] == "risk-on"
-    assert parsed["focus_tickers"][0]["ai_stance"] == "buy"
-    assert parsed["focus_tickers"][0]["risk_chair"]["quant_alignment"] == "aligned"
+    assert parsed["per_ticker"][0]["symbol"] == "NVDA"
+    assert parsed["per_ticker"][0]["status"] == "supported"
+    assert parsed["per_ticker"][0]["qualitative_view"] == "constructive"
 
 
 def test_investment_synthesis_derives_source_ids_from_evidence_refs() -> None:
@@ -41,34 +44,20 @@ def test_investment_synthesis_derives_source_ids_from_evidence_refs() -> None:
                 remove_redundant_ids(child)
 
     remove_redundant_ids(response)
-    response["focus_tickers"][0]["risk_chair"].pop("ai_stance")
-    response["focus_tickers"][0]["risk_chair"].pop("quant_alignment")
     parsed = parse_investment_synthesis(
         json.dumps(response, ensure_ascii=False),
         valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
         valid_symbols={"NVDA"},
         evidence_index=_evidence_index(),
-        quant_stances={"NVDA": "buy"},
     )
 
     assert parsed["market_view"]["source_ids"] == ["market-spy"]
-    assert parsed["focus_tickers"][0]["bull_case"]["source_ids"] == [
-        "market-nvda",
-        "news-nvda",
-    ]
-    assert parsed["focus_tickers"][0]["risk_chair"]["ai_stance"] == "buy"
-    assert parsed["focus_tickers"][0]["risk_chair"]["quant_alignment"] == "aligned"
+    assert parsed["per_ticker"][0]["source_ids"] == ["market-nvda", "news-nvda"]
 
 
-def test_investment_synthesis_accepts_empty_insufficient_evidence_view() -> None:
+def test_investment_synthesis_accepts_insufficient_evidence_item() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"][0] = {
-        "role": "technical",
-        "status": "insufficient_evidence",
-        "view": "",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
+    response["per_ticker"][0] = _insufficient_item("NVDA")
 
     parsed = parse_investment_synthesis(
         json.dumps(response, ensure_ascii=False),
@@ -77,52 +66,27 @@ def test_investment_synthesis_accepts_empty_insufficient_evidence_view() -> None
         evidence_index=_evidence_index(),
     )
 
-    assert parsed["focus_tickers"][0]["analyst_views"][0]["view"] == ""
+    assert parsed["per_ticker"][0]["status"] == "insufficient_evidence"
+    assert parsed["per_ticker"][0]["evidence_refs"] == []
 
 
-def test_risk_chair_accepts_macro_context_without_relaxing_ticker_roles() -> None:
+def test_repair_backfills_symbols_the_model_never_returned() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = ["macro:VIXCLS:level"]
-    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["fred-vix"]
-    response["market_view"]["source_ids"] = ["fred-vix", "market-spy"]
-    evidence = _evidence_index()
-    evidence["macro:VIXCLS:level"] = {
-        "symbol": None,
-        "roles": ["macro", "risk_chair"],
-        "source_ids": ["fred-vix"],
-        "observation_only": False,
-        "value": 16.0,
-        "comparator": "VIX 20 threshold",
-    }
-
-    parsed = parse_investment_synthesis(
-        json.dumps(response, ensure_ascii=False),
-        valid_source_ids={"market-spy", "market-nvda", "news-nvda", "fred-vix"},
-        valid_symbols={"NVDA"},
-        evidence_index=evidence,
-        source_catalog=[
-            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
-            {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
-            {"id": "fred-vix", "source_type": "macro", "symbols": []},
-        ],
-    )
-
-    assert parsed["focus_tickers"][0]["risk_chair"]["source_ids"] == ["fred-vix"]
-
-
-def test_risk_chair_accepts_no_unresolved_unknown() -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["risk_chair"]["unresolved_unknown"] = ""
+    # The model only wrote up NVDA even though MSFT is also in scope.
 
     parsed = parse_investment_synthesis(
         json.dumps(response, ensure_ascii=False),
         valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-        valid_symbols={"NVDA"},
+        valid_symbols={"NVDA", "MSFT"},
         evidence_index=_evidence_index(),
+        repair_invalid_analyst_views=True,
     )
 
-    assert parsed["focus_tickers"][0]["risk_chair"]["unresolved_unknown"] == ""
+    by_symbol = {item["symbol"]: item for item in parsed["per_ticker"]}
+    assert set(by_symbol) == {"NVDA", "MSFT"}
+    assert by_symbol["MSFT"]["status"] == "insufficient_evidence"
+    assert by_symbol["MSFT"]["qualitative_view"] == "neutral"
+    assert by_symbol["MSFT"]["evidence_refs"] == []
 
 
 def test_investment_synthesis_rejects_unknown_source_ids() -> None:
@@ -142,13 +106,29 @@ def test_investment_synthesis_requires_traditional_chinese_analysis() -> None:
     response = _valid_response()
     response["market_view"]["macro_view"] = "Markets moved higher."
 
-    with pytest.raises(ValueError, match="Traditional Chinese"):
+    with pytest.raises(ValueError, match="Chinese"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
             evidence_index=_evidence_index(),
         )
+
+
+def test_investment_synthesis_rejects_overlong_narrative() -> None:
+    response = _valid_response()
+    response["market_view"]["macro_view"] = "市場" * 301
+
+    with pytest.raises(ValueError, match="length limit"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+# --- prompt / schema shape -------------------------------------------------
 
 
 def test_investment_prompt_is_compact_and_research_only() -> None:
@@ -176,40 +156,65 @@ def test_investment_prompt_is_compact_and_research_only() -> None:
     assert "六個頂層欄位都不得省略" in prompt
     assert "沒有內容也必須輸出 []" in prompt
     assert "watchlist_view" in prompt
-    assert "只選 1 檔" in prompt
-    assert "same symbol" in prompt
-    assert "bull_case.role=bull" in prompt
+    assert "per_ticker" in prompt
+    assert "qualitative_view" in prompt
+    assert "insufficient_evidence" in prompt
+    assert "['NVDA']" in prompt
     assert "requires macro:VIXCLS:change" in prompt
     assert "Any 2Y/10Y/curve up/down wording requires that series change ref" in prompt
     assert "Relative strength means 20-day return spread" in prompt
     assert "portfolio_view" not in prompt
     assert INVESTMENT_SYNTHESIS_SCHEMA["additionalProperties"] is False
-    assert INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["maxItems"] == 3
     assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["source_ids"]["maxItems"] == 3
     assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["evidence_refs"]["maxItems"] == 5
-    risk_chair = INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["items"]["properties"][
-        "risk_chair"
+    per_ticker_item = INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["per_ticker_item"]
+    assert per_ticker_item["properties"]["qualitative_view"]["enum"] == [
+        "constructive",
+        "neutral",
+        "cautious",
     ]
-    assert "ai_stance" not in risk_chair["properties"]
-    assert "quant_alignment" not in risk_chair["properties"]
+    assert per_ticker_item["properties"]["bull_points"]["maxItems"] == 2
+    assert "source_ids" not in per_ticker_item["properties"]
     assert (
         INVESTMENT_SYNTHESIS_SCHEMA["properties"]["market_view"]["properties"]["macro_view"][
             "maxLength"
         ]
         == 120
     )
-    assert (
-        INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["role_view"]["properties"]["view"]["maxLength"] == 80
+    assert per_ticker_item["properties"]["thesis"]["maxLength"] == 120
+
+
+def test_investment_prompt_encourages_two_distinct_angle_bull_and_bear_points() -> None:
+    prompt = build_investment_prompt(
+        {
+            "report_type": "daily",
+            "report_date": "2026-07-01",
+            "market_overview": {"regime": "risk-on"},
+            "tickers": [
+                {
+                    "symbol": "NVDA",
+                    "stance": "buy",
+                    "score": 50,
+                    "confidence": 0.8,
+                    "source_ids": ["news-nvda"],
+                }
+            ],
+            "source_catalog": [{"id": "news-nvda", "title": "NVIDIA news", "summary": "需求改善"}],
+        }
     )
 
+    assert "give 2 bull_points and 2 bear_points, not 1" in prompt
+    assert "distinct angle" in prompt
+    assert "never two rewordings of the same fact" in prompt
+    assert "Apply the same distinct-angle rule to risk_flags" in prompt
 
-def test_prompt_packet_reserves_focus_ticker_evidence_when_macro_crowded() -> None:
+
+def test_prompt_reserves_ticker_evidence_when_macro_crowded() -> None:
     prompt = build_investment_prompt(_role_supported_payload())
     packet = json.loads(prompt.split("\n\n", 1)[1])
     evidence_ids = {item["id"] for item in packet["evidence"]}
     source_ids = {source["id"] for source in packet["sources"]}
 
-    assert len(packet["sources"]) <= 6
     assert "market-googl" in source_ids
     assert "fundamental-googl" in source_ids
     assert "news-googl" in source_ids
@@ -230,16 +235,16 @@ def test_evidence_items_expose_compact_role_hints() -> None:
 
     assert technical["s"] == "GOOGL"
     assert "technical" in technical["r"]
-    assert "bull" in technical["r"]
+    assert "mixed" in technical["r"]
     assert news["s"] == "GOOGL"
     assert "news_event" in news["r"]
     assert news.get("obs") is not True
 
 
-def test_focus_selection_prefers_role_supported_ticker_over_score_only() -> None:
+def test_all_ticker_symbols_are_named_in_the_prompt() -> None:
     prompt = build_investment_prompt(_role_supported_payload())
 
-    assert "focus_tickers 只能使用 ['GOOGL']" in prompt
+    assert "['GOOGL', 'LLY']" in prompt or "['LLY', 'GOOGL']" in prompt
 
 
 def test_multisymbol_news_requires_matching_confirmed_subject() -> None:
@@ -251,7 +256,6 @@ def test_multisymbol_news_requires_matching_confirmed_subject() -> None:
     prompt = build_investment_prompt(payload)
     packet = json.loads(prompt.split("\n\n", 1)[1])
 
-    assert "focus_tickers 只能使用 ['GOOGL']" in prompt
     assert "news-googl" not in {source["id"] for source in packet["sources"]}
     assert "source:news-googl" not in {item["id"] for item in packet["evidence"]}
 
@@ -333,30 +337,49 @@ def test_investment_schema_only_allows_confirmed_when_explicit_source_is_visible
     ]
 
 
-def test_investment_schema_restricts_focus_to_packet_evidence() -> None:
+def test_investment_schema_restricts_per_ticker_symbol_to_batch_scope() -> None:
     schema = build_investment_schema(
         allow_confirmed=False,
-        focus_symbols=["GOOGL", "JPM"],
+        ticker_symbols=["GOOGL", "JPM"],
         evidence_refs=["technical:GOOGL:return_20d"],
         source_ids=["market-googl", "fundamental-googl"],
     )
-    properties = schema["properties"]
-    focus_properties = properties["focus_tickers"]["items"]["properties"]
+    per_ticker_item = schema["$defs"]["per_ticker_item"]
 
-    assert focus_properties["symbol"]["enum"] == ["GOOGL", "JPM"]
-    assert focus_properties["analyst_views"]["items"] == {"$ref": "#/$defs/role_view"}
-    assert "role_evidence_refs" not in schema["$defs"]
+    assert per_ticker_item["properties"]["symbol"]["enum"] == ["GOOGL", "JPM"]
     assert schema["$defs"]["evidence_refs"]["items"]["enum"] == ["technical:GOOGL:return_20d"]
     assert schema["$defs"]["source_id"]["enum"] == [
         "market-googl",
         "fundamental-googl",
     ]
     assert schema["$defs"]["source_ids"]["items"] == {"$ref": "#/$defs/source_id"}
-    assert "role_source_id" not in schema["$defs"]
-    assert "source_ids" not in schema["$defs"]["role_view"]["properties"]
-    assert "risk_note" in schema["$defs"]["role_view"]["properties"]
-    assert "risk_note" in schema["$defs"]["role_view"]["required"]
-    assert "deterministic_facts" not in schema["$defs"]["role_view"]["properties"]
+
+
+def test_investment_schema_scopes_per_ticker_max_items_to_batch_size() -> None:
+    # Gemini's structured-output schema validator rejects a per_ticker array
+    # sized for the full watchlist (maxItems=20) with a bare 400
+    # INVALID_ARGUMENT even for a small batch; the schema sent for a given
+    # batch must only ever claim room for that batch's own tickers, both for
+    # correctness and to stay under whatever complexity limit that is.
+    schema = build_investment_schema(allow_confirmed=False, ticker_symbols=["GOOGL", "JPM"])
+
+    assert schema["properties"]["per_ticker"]["maxItems"] == 2
+
+
+def test_investment_schema_scopes_per_ticker_max_items_even_when_relaxed() -> None:
+    schema = build_investment_schema(
+        allow_confirmed=False,
+        ticker_symbols=["GOOGL"],
+        relax_model_constraints=True,
+    )
+
+    assert schema["properties"]["per_ticker"]["maxItems"] == 1
+
+
+def test_investment_schema_without_ticker_symbols_keeps_the_full_ceiling() -> None:
+    schema = build_investment_schema(allow_confirmed=False)
+
+    assert schema["properties"]["per_ticker"]["maxItems"] == PER_TICKER_MAX_ITEMS
 
 
 def test_live_provider_schema_requires_every_declared_object_property() -> None:
@@ -377,839 +400,97 @@ def test_live_provider_schema_requires_every_declared_object_property() -> None:
             pending.extend(value)
 
 
-def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> None:
-    captured: dict[str, object] = {}
+def test_relaxed_schema_widens_per_ticker_list_and_source_budgets() -> None:
+    schema = build_investment_schema(allow_confirmed=True, relax_model_constraints=True)
+    per_ticker_item = schema["$defs"]["per_ticker_item"]
 
-    def fake_request(provider, *, prompt, model, json_schema):
-        captured["schema"] = json_schema
-        return json.dumps(_valid_response(), ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload: dict[str, object] = {
-        "report_type": "daily",
-        "report_date": "2026-07-02",
-        "market_overview": {
-            "regime": "risk-on",
-            "macro": {
-                "VIXCLS": {
-                    "value": 16.0,
-                    "change": -0.2,
-                    "source_id": "market-spy",
-                }
-            },
-        },
-        "tickers": [
-            {
-                "symbol": "SPY",
-                "stance": "watch",
-                "score": 0,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
-                "source_ids": ["market-spy"],
-            },
-            {
-                "symbol": "NVDA",
-                "stance": "buy",
-                "score": 50,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
-                "source_ids": ["market-nvda", "news-nvda"],
-            },
-        ],
-        "source_catalog": [
-            {
-                "id": "market-spy",
-                "source_type": "market",
-                "symbols": ["SPY"],
-                "causal_link_explicit": False,
-            },
-            {
-                "id": "market-nvda",
-                "source_type": "market",
-                "symbols": ["NVDA"],
-                "causal_link_explicit": False,
-            },
-            {
-                "id": "news-nvda",
-                "source_type": "news",
-                "symbols": ["NVDA"],
-                "causal_link_explicit": False,
-                "subject_status": "confirmed",
-                "subject_symbol": "NVDA",
-                "observation_only": False,
-            },
-        ],
-    }
-    provider_config = ProviderConfig(
-        live_api_enabled=True,
-        default_llm_provider="groq",
-        providers={
-            "groq": ProviderDefinition(
-                name="groq",
-                api_key_env="GROQ_API_KEY",
-                max_requests_per_run=1,
-            )
-        },
-    )
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=provider_config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    schema = captured["schema"]
-    assert "enum" not in _causality_schema(schema)
-    market_view = schema["properties"]["market_view"]
-    assert "regime" not in market_view["properties"]
-    assert "regime" not in market_view["required"]
-    catalyst_claim = schema["properties"]["catalysts"]["items"]["properties"]["claim_type"]
-    focus_symbol = schema["properties"]["focus_tickers"]["items"]["properties"]["symbol"]
-    assert "enum" not in catalyst_claim
-    assert "enum" not in focus_symbol
-    assert "enum" not in schema["$defs"]["evidence_refs"]["items"]
-    assert "enum" not in schema["$defs"]["source_id"]
+    assert "enum" not in per_ticker_item["properties"]["symbol"]
+    assert "enum" not in per_ticker_item["properties"]["status"]
+    assert per_ticker_item["properties"]["bull_points"]["maxItems"] == 4
     assert schema["$defs"]["source_ids"]["minItems"] == 0
     assert schema["$defs"]["source_ids"]["maxItems"] == 6
-    assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["source_ids"]["maxItems"] == 3
     assert schema["$defs"]["evidence_refs"]["maxItems"] == 8
-    assert INVESTMENT_SYNTHESIS_SCHEMA["$defs"]["evidence_refs"]["maxItems"] == 5
-    for field in ("market_drivers", "focus_tickers", "catalysts", "risk_summary"):
+    for field in ("market_drivers", "catalysts", "risk_summary"):
         assert schema["properties"][field]["maxItems"] == 6
-    assert (
-        schema["properties"]["focus_tickers"]["items"]["properties"]["analyst_views"]["maxItems"]
-        == 6
-    )
-    assert (
-        INVESTMENT_SYNTHESIS_SCHEMA["properties"]["focus_tickers"]["items"]["properties"][
-            "analyst_views"
-        ]["maxItems"]
-        == 3
-    )
-    assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
 
 
-def test_live_synthesis_derives_missing_market_regime(monkeypatch) -> None:
-    response = _valid_response()
-    response["market_view"].pop("regime")
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=_provider_config(),
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-20b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["market_view"]["regime"] == "neutral"
-
-
-def test_live_synthesis_ignores_model_source_ids_and_derives_them_from_refs(monkeypatch) -> None:
-    response = _valid_response()
-    response["market_view"]["evidence_refs"] = [
-        "macro:VIXCLS:level",
-        "technical:SPY:return_20d",
-        "macro:VIXCLS:level",
-        "technical:SPY:return_20d",
-        "macro:VIXCLS:level",
-        "technical:SPY:return_20d",
-    ]
-    response["watchlist_view"]["source_ids"] = [
-        "news-nvda",
-        "market-spy",
-        "market-nvda",
-        "news-nvda",
-    ]
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=_provider_config(),
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-20b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["watchlist_view"]["source_ids"] == ["news-nvda"]
-    assert synthesis["market_view"]["evidence_refs"] == [
-        "macro:VIXCLS:level",
-        "technical:SPY:return_20d",
-    ]
-
-
-def test_live_synthesis_repairs_invalid_analyst_role_without_fallback(monkeypatch) -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"].append(
-        {
-            "role": "fundamental",
-            "status": "supported",
-            "view": "新聞顯示基本面趨勢改善。",
-            "evidence_refs": ["source:news-nvda"],
-            "source_ids": ["news-nvda"],
-        }
-    )
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload: dict[str, object] = {
+def test_investment_prompt_stays_compact_for_a_single_batch_scope() -> None:
+    payload = {
         "report_type": "daily",
-        "report_date": "2026-07-02",
+        "report_date": "2026-07-01",
         "market_overview": {
-            "regime": "risk-on",
+            "regime": "neutral",
+            "score": 0,
+            "agreement": 0.5,
+            "signals": {"trend": 0, "breadth": 0, "credit": 0},
+            "benchmarks": {
+                symbol: _large_market_metrics()
+                for symbol in ["SPY", "QQQ", "IWM", "RSP", "TLT", "HYG", "LQD"]
+            },
+            "sectors": {
+                symbol: _large_market_metrics()
+                for symbol in ["XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU"]
+            },
             "macro": {
-                "VIXCLS": {
-                    "value": 16.0,
-                    "change": -0.2,
-                    "source_id": "market-spy",
+                series: {
+                    "value": 4.2,
+                    "change": 0.1,
+                    "date": "2026-07-01",
+                    "source_id": f"fred-{series.lower()}",
                 }
+                for series in ["DGS2", "DGS10", "T10Y2Y", "VIXCLS"]
             },
         },
         "tickers": [
             {
-                "symbol": "SPY",
+                "symbol": f"S{index}",
                 "stance": "watch",
                 "score": 0,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
-                "source_ids": ["market-spy"],
-            },
-            {
-                "symbol": "NVDA",
-                "stance": "buy",
-                "score": 50,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
-                "source_ids": ["market-nvda", "news-nvda"],
-            },
-        ],
-        "source_catalog": [
-            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
-            {
-                "id": "news-nvda",
-                "source_type": "news",
-                "symbols": ["NVDA"],
-                "subject_status": "confirmed",
-                "subject_symbol": "NVDA",
-                "observation_only": False,
-            },
-        ],
-    }
-    provider_config = ProviderConfig(
-        live_api_enabled=True,
-        default_llm_provider="groq",
-        providers={
-            "groq": ProviderDefinition(
-                name="groq",
-                api_key_env="GROQ_API_KEY",
-                max_requests_per_run=1,
-            )
-        },
-    )
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=provider_config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    repaired = synthesis["focus_tickers"][0]["analyst_views"][-1]
-    assert repaired == {
-        "role": "fundamental",
-        "status": "insufficient_evidence",
-        "view": "證據不足，暫不形成此角色判斷。",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
-
-
-def test_live_synthesis_repairs_unsupported_growth_language_without_fallback(
-    monkeypatch,
-) -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["bull_case"]["view"] = "成長動能強勁，趨勢延續可期。"
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload: dict[str, object] = {
-        "report_type": "daily",
-        "report_date": "2026-07-02",
-        "market_overview": {
-            "regime": "risk-on",
-            "macro": {
-                "VIXCLS": {
-                    "value": 16.0,
-                    "change": -0.2,
-                    "source_id": "market-spy",
-                }
-            },
-        },
-        "tickers": [
-            {
-                "symbol": "SPY",
-                "stance": "watch",
-                "score": 0,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
-                "source_ids": ["market-spy"],
-            },
-            {
-                "symbol": "NVDA",
-                "stance": "buy",
-                "score": 50,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
-                "source_ids": ["market-nvda", "news-nvda"],
-            },
-        ],
-        "source_catalog": [
-            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
-            {
-                "id": "news-nvda",
-                "source_type": "news",
-                "symbols": ["NVDA"],
-                "subject_status": "confirmed",
-                "subject_symbol": "NVDA",
-                "observation_only": False,
-            },
-        ],
-    }
-    provider_config = ProviderConfig(
-        live_api_enabled=True,
-        default_llm_provider="groq",
-        providers={
-            "groq": ProviderDefinition(
-                name="groq",
-                api_key_env="GROQ_API_KEY",
-                max_requests_per_run=1,
-            )
-        },
-    )
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=provider_config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["focus_tickers"][0]["bull_case"] == {
-        "role": "bull",
-        "status": "insufficient_evidence",
-        "view": "證據不足，暫不形成此角色判斷。",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
-
-
-def test_live_synthesis_drops_invalid_catalyst_without_fallback(monkeypatch) -> None:
-    response = _valid_response()
-    response["catalysts"] = [
-        {
-            "date": "2026-07-01",
-            "claim_type": "event",
-            "title": "已發生事件不應作為催化劑。",
-            "symbols": ["NVDA"],
-            "evidence_refs": ["source:news-nvda"],
-            "source_ids": ["news-nvda"],
-        }
-    ]
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload: dict[str, object] = {
-        "report_type": "daily",
-        "report_date": "2026-07-02",
-        "market_overview": {
-            "regime": "risk-on",
-            "macro": {
-                "VIXCLS": {
-                    "value": 16.0,
-                    "change": -0.2,
-                    "source_id": "market-spy",
-                }
-            },
-        },
-        "tickers": [
-            {
-                "symbol": "SPY",
-                "stance": "watch",
-                "score": 0,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
-                "source_ids": ["market-spy"],
-            },
-            {
-                "symbol": "NVDA",
-                "stance": "buy",
-                "score": 50,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
-                "source_ids": ["market-nvda", "news-nvda"],
-            },
-        ],
-        "source_catalog": [
-            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
-            {
-                "id": "news-nvda",
-                "source_type": "news",
-                "symbols": ["NVDA"],
-                "subject_status": "confirmed",
-                "subject_symbol": "NVDA",
-                "observation_only": False,
-            },
-        ],
-    }
-    provider_config = ProviderConfig(
-        live_api_enabled=True,
-        default_llm_provider="groq",
-        providers={
-            "groq": ProviderDefinition(
-                name="groq",
-                api_key_env="GROQ_API_KEY",
-                max_requests_per_run=1,
-            )
-        },
-    )
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=provider_config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["catalysts"] == []
-
-
-def test_live_synthesis_downgrades_unconfirmed_market_driver_without_fallback(
-    monkeypatch,
-) -> None:
-    response = _valid_response()
-    response["market_drivers"][0]["causality"] = "confirmed"
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload: dict[str, object] = {
-        "report_type": "daily",
-        "report_date": "2026-07-02",
-        "market_overview": {
-            "regime": "risk-on",
-            "macro": {
-                "VIXCLS": {
-                    "value": 16.0,
-                    "change": -0.2,
-                    "source_id": "market-spy",
-                }
-            },
-        },
-        "tickers": [
-            {
-                "symbol": "SPY",
-                "stance": "watch",
-                "score": 0,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 2.0, "relative_strength_20d": 0.0},
-                "source_ids": ["market-spy"],
-            },
-            {
-                "symbol": "NVDA",
-                "stance": "buy",
-                "score": 50,
-                "confidence": 0.8,
-                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 3.0},
-                "source_ids": ["market-nvda", "news-nvda"],
-            },
-        ],
-        "source_catalog": [
-            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
-            {
-                "id": "news-nvda",
-                "source_type": "news",
-                "symbols": ["NVDA"],
-                "subject_status": "confirmed",
-                "subject_symbol": "NVDA",
-                "observation_only": False,
-            },
-        ],
-    }
-    provider_config = ProviderConfig(
-        live_api_enabled=True,
-        default_llm_provider="groq",
-        providers={
-            "groq": ProviderDefinition(
-                name="groq",
-                api_key_env="GROQ_API_KEY",
-                max_requests_per_run=1,
-            )
-        },
-    )
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=provider_config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["market_drivers"][0]["causality"] == "likely"
-
-
-def test_live_synthesis_drops_bad_catalyst_claim_type_without_fallback(monkeypatch) -> None:
-    response = _valid_response()
-    response["catalysts"] = [
-        {
-            "date": "2026-07-01",
-            "claim_type": "news_event",
-            "title": "已發生事件不應作為催化劑。",
-            "symbols": ["NVDA"],
-            "evidence_refs": ["source:news-nvda"],
-            "source_ids": ["news-nvda"],
-        }
-    ]
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=_provider_config(),
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["catalysts"] == []
-
-
-def test_live_synthesis_retries_contract_error_then_succeeds(monkeypatch) -> None:
-    responses = iter(["{}", json.dumps(_valid_response(), ensure_ascii=False)])
-    calls = 0
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        nonlocal calls
-        calls += 1
-        return next(responses)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    config = _provider_config()
-    config.providers["groq"] = ProviderDefinition(
-        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-20b",
-    )
-
-    assert calls == 2
-    assert payload["synthesis"]["provider"]["fallback_reason"] is None
-
-
-def test_live_synthesis_falls_back_after_two_contract_errors(monkeypatch) -> None:
-    calls = 0
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        nonlocal calls
-        calls += 1
-        return "{}"
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    config = _provider_config()
-    config.providers["groq"] = ProviderDefinition(
-        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-20b",
-    )
-
-    assert calls == 2
-    assert payload["synthesis"]["provider"]["fallback_reason"]
-
-
-def test_live_synthesis_does_not_retry_provider_error(monkeypatch) -> None:
-    calls = 0
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        nonlocal calls
-        calls += 1
-        raise ProviderCallError("quota exceeded")
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    config = _provider_config()
-    config.providers["groq"] = ProviderDefinition(
-        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=config,
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-20b",
-    )
-
-    assert calls == 1
-    assert "quota exceeded" in payload["synthesis"]["provider"]["fallback_reason"]
-
-
-def test_live_synthesis_removes_invalid_role_without_fallback(monkeypatch) -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"].append(
-        {
-            "role": "news",
-            "status": "supported",
-            "view": "公司消息仍需確認。",
-            "evidence_refs": ["source:news-nvda"],
-            "source_ids": ["news-nvda"],
-        }
-    )
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=_provider_config(),
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    roles = [view["role"] for view in synthesis["focus_tickers"][0]["analyst_views"]]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert roles == ["technical", "news_event"]
-
-
-def test_live_synthesis_drops_invalid_focus_symbol_without_fallback(monkeypatch) -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["symbol"] = "TSLA"
-
-    def fake_request(provider, *, prompt, model, json_schema):
-        return json.dumps(response, ensure_ascii=False)
-
-    monkeypatch.setattr(
-        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
-        fake_request,
-    )
-    payload = _live_payload()
-
-    add_investment_synthesis_to_payload(
-        payload,
-        provider_config=_provider_config(),
-        use_live_llm=True,
-        provider_name="groq",
-        model="openai/gpt-oss-120b",
-    )
-
-    synthesis = payload["investment_synthesis"]
-    assert synthesis["provider"]["fallback_reason"] is None
-    assert synthesis["focus_tickers"] == []
-
-
-def test_investment_prompt_stays_within_budget_for_full_watchlist() -> None:
-    prompt = build_investment_prompt(
-        {
-            "report_type": "daily",
-            "report_date": "2026-07-01",
-            "market_overview": {
-                "regime": "neutral",
-                "score": 0,
-                "agreement": 0.5,
-                "signals": {"trend": 0, "breadth": 0, "credit": 0},
-                "benchmarks": {
-                    symbol: _large_market_metrics()
-                    for symbol in ["SPY", "QQQ", "IWM", "RSP", "TLT", "HYG", "LQD"]
+                "confidence": 0.5,
+                "market_metrics": _large_market_metrics(),
+                "fundamentals": {
+                    "revenue_yoy_pct": 5.0,
+                    "eps_yoy_pct": 7.0,
+                    "unused": "x" * 2000,
                 },
-                "sectors": {
-                    symbol: _large_market_metrics()
-                    for symbol in ["XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLU"]
-                },
-                "macro": {
-                    series: {
-                        "value": 4.2,
-                        "change": 0.1,
-                        "date": "2026-07-01",
-                        "source_id": f"fred-{series.lower()}",
-                    }
-                    for series in ["DGS2", "DGS10", "T10Y2Y", "VIXCLS"]
-                },
-            },
-            "tickers": [
-                {
-                    "symbol": f"S{index}",
-                    "stance": "watch",
-                    "score": 0,
-                    "confidence": 0.5,
-                    "market_metrics": _large_market_metrics(),
-                    "fundamentals": {
-                        "revenue_yoy_pct": 5.0,
-                        "eps_yoy_pct": 7.0,
-                        "free_cash_flow_ttm": 1_000_000,
-                        "price_to_earnings": 30.0,
-                        "unused": "x" * 2000,
-                    },
-                    "source_ids": [f"source-{index}-{suffix}" for suffix in range(6)],
-                }
-                for index in range(20)
-            ],
-            "source_catalog": [
-                {
-                    "id": f"source-{index}-0",
-                    "title": f"Source {index}",
-                    "summary": "資料" * 1000,
-                }
-                for index in range(2000)
-            ],
-        }
-    )
-
+                "source_ids": [f"source-{index}-{suffix}" for suffix in range(6)],
+            }
+            for index in range(20)
+        ],
+        "source_catalog": [
+            {
+                "id": f"source-{index}-0",
+                "title": f"Source {index}",
+                "summary": "資料" * 1000,
+            }
+            for index in range(2000)
+        ],
+    }
+    prompt = build_investment_prompt(payload, context=_investment_context(payload, ["S0"]))
     packet = json.loads(prompt.split("\n\n", 1)[1])
 
     assert len(prompt) < 7_000
     assert len(packet["sources"]) <= 6
     assert all(len(str(source.get("text", ""))) <= 50 for source in packet["sources"])
     assert all(isinstance(item.get("r"), list) for item in packet["evidence"])
-    assert all(item.get("v") is not None for item in packet["evidence"] if "v" in item)
-    assert "role_source_ids" not in packet
     assert all(set(row) <= {"s", "q", "v", "c"} for row in packet["tickers"])
+    assert packet["tickers"] == [{"s": "S0", "q": "watch", "v": 0, "c": 0.5}]
 
 
-def test_investment_synthesis_rejects_overlong_narrative() -> None:
-    response = _valid_response()
-    response["market_view"]["macro_view"] = "市場" * 301
+def _investment_context(payload: dict[str, object], symbols: list[str]) -> dict[str, object]:
+    from trading_advisor.llm.investment_synthesis import _investment_context as investment_context
 
-    with pytest.raises(ValueError, match="length limit"):
-        parse_investment_synthesis(
-            json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-            valid_symbols={"NVDA"},
-            evidence_index=_evidence_index(),
-        )
+    return investment_context(payload, ticker_symbols=symbols)
 
 
-def test_confirmed_market_cause_requires_explicit_causal_source() -> None:
-    response = _valid_response()
-    response["market_drivers"][0]["causality"] = "confirmed"
-
-    with pytest.raises(ValueError, match="explicit causal source"):
-        parse_investment_synthesis(
-            json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-            valid_symbols={"NVDA"},
-            confirmed_source_ids=set(),
-            evidence_index=_evidence_index(),
-        )
+# --- claim eligibility / evidence semantics --------------------------------
 
 
 def test_fundamental_claim_rejects_market_only_source() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"] = [
-        {
-            "role": "fundamental",
-            "status": "supported",
-            "view": "營收成長維持正向。",
-            "evidence_refs": ["technical:NVDA:return_20d"],
-            "source_ids": ["market-nvda"],
-        }
-    ]
+    response["per_ticker"][0]["evidence_refs"] = ["technical:NVDA:return_20d"]
+    response["per_ticker"][0]["source_ids"] = ["market-nvda"]
+    response["per_ticker"][0]["thesis"] = "營收成長維持正向。"
 
     with pytest.raises(ValueError, match="claim source is not eligible"):
         parse_investment_synthesis(
@@ -1218,35 +499,21 @@ def test_fundamental_claim_rejects_market_only_source() -> None:
             valid_symbols={"NVDA"},
             evidence_index=_evidence_index(),
             source_catalog=[
-                {
-                    "id": "market-spy",
-                    "source_type": "market",
-                    "symbols": ["SPY"],
-                },
-                {
-                    "id": "market-nvda",
-                    "source_type": "market",
-                    "symbols": ["NVDA"],
-                },
+                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+                {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
             ],
         )
 
 
-def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
+def test_per_ticker_claim_accepts_period_valid_same_symbol_fundamental_source() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"] = [
-        {
-            "role": "fundamental",
-            "status": "supported",
-            "view": "營收年增百分之三十，成長動能正向。",
-            "evidence_refs": ["fundamental:NVDA:revenue_yoy_pct"],
-            "source_ids": ["fundamental-nvda"],
-        }
-    ]
+    response["per_ticker"][0]["thesis"] = "營收年增百分之三十，成長動能正向。"
+    response["per_ticker"][0]["evidence_refs"] = ["fundamental:NVDA:revenue_yoy_pct"]
+    response["per_ticker"][0]["source_ids"] = ["fundamental-nvda"]
     evidence_index = _evidence_index()
     evidence_index["fundamental:NVDA:revenue_yoy_pct"] = {
         "symbol": "NVDA",
-        "roles": ["fundamental", "bull", "bear", "risk_chair"],
+        "roles": ["fundamental", "mixed", "risk_chair"],
         "source_ids": ["fundamental-nvda"],
         "observation_only": False,
         "value": 30.0,
@@ -1259,21 +526,9 @@ def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
         valid_symbols={"NVDA"},
         evidence_index=evidence_index,
         source_catalog=[
-            {
-                "id": "market-spy",
-                "source_type": "market",
-                "symbols": ["SPY"],
-            },
-            {
-                "id": "news-nvda",
-                "source_type": "news",
-                "symbols": ["NVDA"],
-            },
-            {
-                "id": "market-nvda",
-                "source_type": "market",
-                "symbols": ["NVDA"],
-            },
+            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+            {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
+            {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
             {
                 "id": "fundamental-nvda",
                 "source_type": "fundamentals",
@@ -1283,7 +538,7 @@ def test_fundamental_claim_accepts_period_valid_same_symbol_source() -> None:
         ],
     )
 
-    assert parsed["focus_tickers"][0]["analyst_views"][0]["role"] == "fundamental"
+    assert parsed["per_ticker"][0]["source_ids"] == ["fundamental-nvda"]
 
 
 def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
@@ -1314,70 +569,15 @@ def test_watchlist_risk_rejects_cross_ticker_sec_filing() -> None:
         )
 
 
-def test_pipeline_claim_cannot_use_companyfacts_alone() -> None:
+def test_observation_only_evidence_cannot_be_the_sole_support() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["symbol"] = "LLY"
-    response["focus_tickers"][0]["analyst_views"] = [
-        {
-            "role": "fundamental",
-            "status": "supported",
-            "view": "新藥研發管線強勁，FDA approval 可能推動成長。",
-            "evidence_refs": ["fundamental:LLY:revenue_yoy_pct"],
-            "source_ids": ["fundamental-lly"],
-        }
-    ]
-    response["focus_tickers"][0]["bull_case"]["source_ids"] = ["fundamental-lly"]
-    response["focus_tickers"][0]["bull_case"]["evidence_refs"] = ["fundamental:LLY:revenue_yoy_pct"]
-    response["focus_tickers"][0]["bear_case"]["source_ids"] = ["fundamental-lly"]
-    response["focus_tickers"][0]["bear_case"]["evidence_refs"] = ["fundamental:LLY:revenue_yoy_pct"]
-    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["fundamental-lly"]
-    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = [
-        "fundamental:LLY:revenue_yoy_pct"
-    ]
-    evidence_index = _evidence_index()
-    evidence_index["fundamental:LLY:revenue_yoy_pct"] = {
-        "symbol": "LLY",
-        "roles": ["fundamental", "bull", "bear", "risk_chair"],
-        "source_ids": ["fundamental-lly"],
-        "observation_only": False,
-        "value": 30.0,
-        "comparator": "prior-year period",
-    }
-
-    with pytest.raises(ValueError, match="event claim requires event evidence"):
-        parse_investment_synthesis(
-            json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "news-nvda", "fundamental-lly"},
-            valid_symbols={"LLY"},
-            evidence_index=evidence_index,
-            source_catalog=[
-                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-                {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
-                {
-                    "id": "fundamental-lly",
-                    "source_type": "fundamentals",
-                    "symbols": ["LLY"],
-                    "period_valid": True,
-                },
-            ],
-        )
-
-
-def test_observation_only_evidence_cannot_support_buy_stance() -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"] = [
-        {
-            "role": "news_event",
-            "status": "supported",
-            "view": "競爭對手事件可能影響公司。",
-            "evidence_refs": ["source:news-nvda"],
-            "source_ids": ["news-nvda"],
-        }
-    ]
+    response["per_ticker"][0]["evidence_refs"] = ["source:news-nvda"]
+    response["per_ticker"][0]["source_ids"] = ["news-nvda"]
+    response["per_ticker"][0]["thesis"] = "競爭對手事件可能影響公司。"
     evidence = _evidence_index()
     evidence["source:news-nvda"]["observation_only"] = True
 
-    with pytest.raises(ValueError, match="observation-only"):
+    with pytest.raises(ValueError, match="observation-only evidence cannot support"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
@@ -1386,78 +586,97 @@ def test_observation_only_evidence_cannot_support_buy_stance() -> None:
         )
 
 
-def test_non_watch_ai_requires_minimum_role_support() -> None:
+def test_relative_strength_language_rejects_ratio_wording() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["ai_stance"] = "buy"
-    response["focus_tickers"][0]["analyst_views"] = [
-        {
-            "role": "technical",
-            "status": "supported",
-            "view": "二十日趨勢仍提供支撐。",
-            "evidence_refs": ["technical:NVDA:return_20d"],
-            "source_ids": ["market-nvda"],
-        },
-        {
-            "role": "fundamental",
-            "status": "insufficient_evidence",
-            "view": "證據不足，暫不形成此角色判斷。",
-            "evidence_refs": [],
-            "source_ids": [],
-        },
-        {
-            "role": "news_event",
-            "status": "insufficient_evidence",
-            "view": "證據不足，暫不形成此角色判斷。",
-            "evidence_refs": [],
-            "source_ids": [],
-        },
-    ]
-    response["focus_tickers"][0]["bull_case"] = _insufficient_case("bull")
-    response["focus_tickers"][0]["bear_case"] = _insufficient_case("bear")
-    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = ["macro:VIXCLS:level"]
-    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["market-spy"]
-    response["focus_tickers"][0]["risk_chair"].pop("ai_stance")
-    response["focus_tickers"][0]["risk_chair"].pop("quant_alignment")
+    response["per_ticker"][0]["thesis"] = "相對強弱低於1，短線偏弱。"
+
+    with pytest.raises(ValueError, match="relative strength is a return spread"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_parser_attaches_python_deterministic_facts_for_relative_strength() -> None:
+    response = _valid_response()
+    response["per_ticker"][0]["symbol"] = "JPM"
+    response["per_ticker"][0]["thesis"] = "JPM 20日相對強弱表現值得留意。"
+    response["per_ticker"][0]["evidence_refs"] = ["technical:JPM:relative_strength_20d"]
+    response["per_ticker"][0]["source_ids"] = ["market-jpm"]
+    evidence = _evidence_index()
+    evidence["technical:JPM:relative_strength_20d"] = {
+        "symbol": "JPM",
+        "roles": ["technical", "mixed", "risk_chair"],
+        "source_ids": ["market-jpm"],
+        "observation_only": False,
+        "value": 5.176,
+        "comparator": "SPY 20-day return spread",
+    }
 
     parsed = parse_investment_synthesis(
         json.dumps(response, ensure_ascii=False),
-        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-        valid_symbols={"NVDA"},
-        evidence_index=_evidence_index(),
-        quant_stances={"NVDA": "buy"},
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda", "market-jpm"},
+        valid_symbols={"JPM"},
+        evidence_index=evidence,
     )
 
-    assert parsed["focus_tickers"][0]["ai_stance"] == "watch"
-    assert parsed["focus_tickers"][0]["risk_chair"]["ai_stance"] == "watch"
-    assert parsed["focus_tickers"][0]["risk_chair"]["conclusion"] == (
-        "同標的角色支撐有限，AI 暫以觀察處理。"
-    )
+    assert parsed["per_ticker"][0]["deterministic_facts"] == ["20日相對報酬差 +5.18 個百分點。"]
 
 
-def test_focus_ticker_without_same_symbol_support_is_dropped() -> None:
+def test_valuation_language_requires_fundamental_comparator() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["ai_stance"] = "buy"
-    response["focus_tickers"][0]["analyst_views"] = [
-        _insufficient_case("technical"),
-        _insufficient_case("fundamental"),
-        _insufficient_case("news_event"),
+    response["per_ticker"][0]["thesis"] = "目前估值便宜，具備上行空間。"
+
+    with pytest.raises(ValueError, match="valuation language requires fundamental comparator"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+            valid_symbols={"NVDA"},
+            evidence_index=_evidence_index(),
+        )
+
+
+def test_past_event_cannot_be_rendered_as_catalyst() -> None:
+    response = _valid_response()
+    response["catalysts"] = [
+        {
+            "date": "2026-06-01",
+            "claim_type": "event",
+            "title": "已公布的歷史事件。",
+            "symbols": ["NVDA"],
+            "evidence_refs": ["source:past-event"],
+            "source_ids": ["past-event"],
+        }
     ]
-    response["focus_tickers"][0]["bull_case"] = _insufficient_case("bull")
-    response["focus_tickers"][0]["bear_case"] = _insufficient_case("bear")
-    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = ["macro:VIXCLS:level"]
-    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["market-spy"]
-    response["focus_tickers"][0]["risk_chair"].pop("ai_stance")
-    response["focus_tickers"][0]["risk_chair"].pop("quant_alignment")
+    evidence = _evidence_index()
+    evidence["source:past-event"] = {
+        "symbol": "NVDA",
+        "roles": ["news_event", "mixed", "risk_chair"],
+        "source_ids": ["past-event"],
+        "observation_only": False,
+        "future_event": False,
+        "value": "歷史事件",
+        "comparator": None,
+    }
 
-    parsed = parse_investment_synthesis(
-        json.dumps(response, ensure_ascii=False),
-        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-        valid_symbols={"NVDA"},
-        evidence_index=_evidence_index(),
-        quant_stances={"NVDA": "buy"},
-    )
+    with pytest.raises(ValueError, match="future event"):
+        parse_investment_synthesis(
+            json.dumps(response, ensure_ascii=False),
+            valid_source_ids={"market-spy", "market-nvda", "news-nvda", "past-event"},
+            valid_symbols={"NVDA"},
+            evidence_index=evidence,
+            source_catalog=[
+                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+                {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
+                {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
+                {"id": "past-event", "source_type": "event", "symbols": ["NVDA"]},
+            ],
+        )
 
-    assert parsed["focus_tickers"] == []
+
+# --- market-level semantics (unchanged by the per-ticker rewrite) ---------
 
 
 def test_macro_view_rejects_risk_on_claim_from_rising_yield_alone() -> None:
@@ -1520,20 +739,6 @@ def test_vix_direction_requires_direction_evidence() -> None:
         )
 
 
-def test_risk_chair_vix_direction_requires_direction_evidence() -> None:
-    response = _valid_response()
-    response["market_view"]["risk_chair_view"] = "VIX 雖低於二十但正在上升。"
-    response["market_view"]["evidence_refs"] = ["macro:VIXCLS:level"]
-
-    with pytest.raises(ValueError, match="VIX direction requires change evidence"):
-        parse_investment_synthesis(
-            json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-            valid_symbols={"NVDA"},
-            evidence_index=_evidence_index(),
-        )
-
-
 def test_live_parser_neutralizes_vix_direction_without_change_evidence() -> None:
     response = _valid_response()
     response["market_view"]["macro_view"] = "VIX 低於二十且持續下降。"
@@ -1545,7 +750,6 @@ def test_live_parser_neutralizes_vix_direction_without_change_evidence() -> None
         valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
         valid_symbols={"NVDA"},
         evidence_index=_evidence_index(),
-        quant_stances={"NVDA": "buy"},
         repair_invalid_analyst_views=True,
     )
 
@@ -1577,7 +781,6 @@ def test_live_parser_neutralizes_cross_ticker_market_technical_view() -> None:
         valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
         valid_symbols={"NVDA"},
         evidence_index=_evidence_index(),
-        quant_stances={"NVDA": "buy"},
         repair_invalid_analyst_views=True,
     )
 
@@ -1598,7 +801,7 @@ def test_yield_direction_requires_change_evidence() -> None:
         )
 
 
-def test_macro_and_risk_chair_reject_risk_on_from_rising_vix_and_yields() -> None:
+def test_macro_and_risk_chair_reject_risk_on_from_rising_vix() -> None:
     response = _valid_response()
     response["market_view"]["macro_view"] = "VIX小幅上揚但市場偏向風險偏好。"
     response["market_view"]["risk_chair_view"] = "風險環境偏多，但仍需留意波動。"
@@ -1621,126 +824,763 @@ def test_macro_and_risk_chair_reject_risk_on_from_rising_vix_and_yields() -> Non
         )
 
 
-def test_relative_strength_language_rejects_ratio_wording() -> None:
+def test_confirmed_market_cause_requires_explicit_causal_source() -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["analyst_views"][0]["view"] = "相對強弱低於1，短線偏弱。"
+    response["market_drivers"][0]["causality"] = "confirmed"
 
-    with pytest.raises(ValueError, match="relative strength is a return spread"):
+    with pytest.raises(ValueError, match="explicit causal source"):
         parse_investment_synthesis(
             json.dumps(response, ensure_ascii=False),
             valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
             valid_symbols={"NVDA"},
+            confirmed_source_ids=set(),
             evidence_index=_evidence_index(),
         )
 
 
-def test_parser_attaches_python_deterministic_facts_for_relative_strength() -> None:
-    response = _valid_response()
-    response["focus_tickers"][0]["symbol"] = "JPM"
-    response["focus_tickers"][0]["analyst_views"][0]["view"] = "JPM 20日相對強弱低於SPY。"
-    response["focus_tickers"][0]["analyst_views"][0]["evidence_refs"] = [
-        "technical:JPM:relative_strength_20d"
-    ]
-    response["focus_tickers"][0]["analyst_views"][0]["source_ids"] = ["market-jpm"]
-    response["focus_tickers"][0]["risk_chair"]["evidence_refs"] = [
-        "technical:JPM:relative_strength_20d"
-    ]
-    response["focus_tickers"][0]["risk_chair"]["source_ids"] = ["market-jpm"]
-    response["focus_tickers"][0]["analyst_views"][1] = _insufficient_case("news_event")
-    response["focus_tickers"][0]["bull_case"] = {
-        "role": "bull",
-        "status": "supported",
-        "view": "同標的技術證據提供支持。",
-        "evidence_refs": ["technical:JPM:relative_strength_20d"],
-        "source_ids": ["market-jpm"],
-    }
-    response["focus_tickers"][0]["bear_case"] = {
-        "role": "bear",
-        "status": "supported",
-        "view": "同標的技術證據仍需追蹤。",
-        "evidence_refs": ["technical:JPM:relative_strength_20d"],
-        "source_ids": ["market-jpm"],
-    }
-    evidence = _evidence_index()
-    evidence["technical:JPM:relative_strength_20d"] = {
-        "symbol": "JPM",
-        "roles": ["technical", "bull", "bear", "risk_chair"],
-        "source_ids": ["market-jpm"],
-        "observation_only": False,
-        "value": 5.176,
-        "comparator": "SPY 20-day return spread",
-    }
+# --- live synthesis: Groq single-ticker fallback path ----------------------
 
-    parsed = parse_investment_synthesis(
-        json.dumps(response, ensure_ascii=False),
-        valid_source_ids={"market-spy", "market-nvda", "news-nvda", "market-jpm"},
-        valid_symbols={"JPM"},
-        evidence_index=evidence,
-        quant_stances={"JPM": "buy"},
+
+def test_live_synthesis_request_uses_repairable_provider_schema(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        captured["schema"] = json_schema
+        return json.dumps(_valid_response(), ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
     )
 
-    technical = parsed["focus_tickers"][0]["analyst_views"][0]
-    assert technical["deterministic_facts"] == ["20日相對報酬差 +5.18 個百分點。"]
+    schema = captured["schema"]
+    assert "enum" not in _causality_schema(schema)
+    market_view = schema["properties"]["market_view"]
+    assert "regime" not in market_view["properties"]
+    assert "regime" not in market_view["required"]
+    per_ticker_item = schema["$defs"]["per_ticker_item"]
+    assert "enum" not in per_ticker_item["properties"]["symbol"]
+    assert per_ticker_item["properties"]["bull_points"]["maxItems"] == 4
+    assert schema["$defs"]["source_ids"]["minItems"] == 0
+    assert schema["$defs"]["source_ids"]["maxItems"] == 6
+    assert payload["investment_synthesis"]["provider"]["fallback_reason"] is None
+    assert payload["investment_synthesis"]["provider"]["name"] == "groq"
 
 
-def test_valuation_language_requires_fundamental_comparator() -> None:
+def test_live_synthesis_only_requests_evidence_for_the_top_ranked_ticker(monkeypatch) -> None:
+    captured_symbols: list[str] = []
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        packet = json.loads(prompt.split("\n\n", 1)[1])
+        captured_symbols.extend(row["s"] for row in packet["tickers"])
+        return json.dumps(_valid_response(), ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    assert GROQ_FOCUS_TICKER_LIMIT == 1
+    assert captured_symbols == ["NVDA"]
+    symbols = {item["symbol"] for item in payload["investment_synthesis"]["per_ticker"]}
+    assert symbols == {"SPY", "NVDA"}
+    by_symbol = {item["symbol"]: item for item in payload["investment_synthesis"]["per_ticker"]}
+    assert by_symbol["SPY"]["status"] == "insufficient_evidence"
+    assert by_symbol["NVDA"]["status"] == "supported"
+
+
+def test_live_synthesis_derives_missing_market_regime(monkeypatch) -> None:
     response = _valid_response()
-    response["focus_tickers"][0]["bull_case"]["view"] = "目前估值便宜，具備上行空間。"
+    response["market_view"].pop("regime")
 
-    with pytest.raises(ValueError, match="valuation language requires fundamental comparator"):
-        parse_investment_synthesis(
-            json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
-            valid_symbols={"NVDA"},
-            evidence_index=_evidence_index(),
-        )
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["market_view"]["regime"] == "neutral"
 
 
-def test_past_event_cannot_be_rendered_as_catalyst() -> None:
+def test_live_synthesis_ignores_model_source_ids_and_derives_them_from_refs(monkeypatch) -> None:
     response = _valid_response()
+    response["market_view"]["evidence_refs"] = [
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+    ]
+    response["watchlist_view"]["source_ids"] = [
+        "news-nvda",
+        "market-spy",
+        "market-nvda",
+        "news-nvda",
+    ]
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["watchlist_view"]["source_ids"] == ["news-nvda"]
+    assert synthesis["market_view"]["evidence_refs"] == [
+        "macro:VIXCLS:level",
+        "technical:SPY:return_20d",
+    ]
+
+
+def test_live_synthesis_downgrades_growth_language_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["per_ticker"][0]["thesis"] = "成長動能強勁，趨勢延續可期。"
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    nvda = next(item for item in synthesis["per_ticker"] if item["symbol"] == "NVDA")
+    assert nvda["status"] == "insufficient_evidence"
+    assert nvda["evidence_refs"] == []
+    assert synthesis["repair_count"] == 1
+
+
+def test_parse_investment_synthesis_repair_count_is_zero_for_a_clean_response() -> None:
+    parsed = parse_investment_synthesis(
+        json.dumps(_valid_response(), ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+        repair_invalid_analyst_views=True,
+    )
+
+    assert parsed["repair_count"] == 0
+
+
+def test_parse_investment_synthesis_repair_count_omitted_without_repair_flag() -> None:
+    parsed = parse_investment_synthesis(
+        json.dumps(_valid_response(), ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=_evidence_index(),
+    )
+
+    assert "repair_count" not in parsed
+
+
+def test_parse_investment_synthesis_counts_multiple_independent_repairs() -> None:
+    response = _valid_response()
+    # An unsupported growth claim downgrades the one per_ticker item.
+    response["per_ticker"][0]["thesis"] = "成長動能強勁，趨勢延續可期。"
+    # An unconfirmed market driver causality gets silently corrected, not dropped,
+    # so it must not count as a repair on its own -- but an invalid catalyst is
+    # dropped outright and should count.
     response["catalysts"] = [
         {
-            "date": "2026-06-01",
+            "date": "2026-07-01",
             "claim_type": "event",
-            "title": "已公布的歷史事件。",
+            "title": "缺乏未來事件證據的催化劑。",
             "symbols": ["NVDA"],
-            "evidence_refs": ["source:past-event"],
-            "source_ids": ["past-event"],
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
         }
     ]
     evidence = _evidence_index()
-    evidence["source:past-event"] = {
-        "symbol": "NVDA",
-        "roles": ["news_event", "bull", "bear", "risk_chair"],
-        "source_ids": ["past-event"],
-        "observation_only": False,
-        "future_event": False,
-        "value": "歷史事件",
-        "comparator": None,
-    }
+    evidence["source:news-nvda"]["future_event"] = False
 
-    with pytest.raises(ValueError, match="future event"):
-        parse_investment_synthesis(
-            json.dumps(response, ensure_ascii=False),
-            valid_source_ids={"market-spy", "market-nvda", "news-nvda", "past-event"},
-            valid_symbols={"NVDA"},
-            evidence_index=evidence,
-            source_catalog=[
-                {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
-                {"id": "market-nvda", "source_type": "market", "symbols": ["NVDA"]},
-                {"id": "news-nvda", "source_type": "news", "symbols": ["NVDA"]},
-                {"id": "past-event", "source_type": "event", "symbols": ["NVDA"]},
-            ],
-        )
+    parsed = parse_investment_synthesis(
+        json.dumps(response, ensure_ascii=False),
+        valid_source_ids={"market-spy", "market-nvda", "news-nvda"},
+        valid_symbols={"NVDA"},
+        evidence_index=evidence,
+        repair_invalid_analyst_views=True,
+    )
+
+    assert parsed["catalysts"] == []
+    assert parsed["per_ticker"][0]["status"] == "insufficient_evidence"
+    assert parsed["repair_count"] == 2
 
 
-def _insufficient_case(role: str) -> dict[str, object]:
+def test_live_synthesis_downgrades_cross_symbol_evidence_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    # Cites only SPY/macro evidence for a claim attributed to NVDA.
+    response["per_ticker"][0]["evidence_refs"] = ["technical:SPY:return_20d"]
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    nvda = next(item for item in synthesis["per_ticker"] if item["symbol"] == "NVDA")
+    assert nvda["status"] == "insufficient_evidence"
+
+
+def test_live_synthesis_drops_invalid_catalyst_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["catalysts"] = [
+        {
+            "date": "2026-07-01",
+            "claim_type": "event",
+            "title": "已發生事件不應作為催化劑。",
+            "symbols": ["NVDA"],
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
+        }
+    ]
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["catalysts"] == []
+
+
+def test_live_synthesis_downgrades_unconfirmed_market_driver_without_fallback(
+    monkeypatch,
+) -> None:
+    response = _valid_response()
+    response["market_drivers"][0]["causality"] = "confirmed"
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["market_drivers"][0]["causality"] == "likely"
+
+
+def test_live_synthesis_drops_bad_catalyst_claim_type_without_fallback(monkeypatch) -> None:
+    response = _valid_response()
+    response["catalysts"] = [
+        {
+            "date": "2026-07-01",
+            "claim_type": "news_event",
+            "title": "分類錯誤的事件。",
+            "symbols": ["NVDA"],
+            "evidence_refs": ["source:news-nvda"],
+            "source_ids": ["news-nvda"],
+        }
+    ]
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["catalysts"] == []
+
+
+def test_live_synthesis_retries_contract_error_then_succeeds(monkeypatch) -> None:
+    responses = iter(["{}", json.dumps(_valid_response(), ensure_ascii=False)])
+    calls = 0
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        nonlocal calls
+        calls += 1
+        return next(responses)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    config = _provider_config()
+    config.providers["groq"] = ProviderDefinition(
+        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    assert calls == 2
+    assert payload["synthesis"]["provider"]["fallback_reason"] is None
+    assert payload["synthesis"]["requests_used"] == 2
+
+
+def test_live_synthesis_falls_back_after_two_contract_errors(monkeypatch) -> None:
+    calls = 0
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        nonlocal calls
+        calls += 1
+        return "{}"
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    config = _provider_config()
+    config.providers["groq"] = ProviderDefinition(
+        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    assert calls == 2
+    assert payload["synthesis"]["provider"]["fallback_reason"]
+
+
+def test_live_synthesis_does_not_retry_provider_error(monkeypatch) -> None:
+    calls = 0
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        nonlocal calls
+        calls += 1
+        raise ProviderCallError("quota exceeded")
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    config = _provider_config()
+    config.providers["groq"] = ProviderDefinition(
+        name="groq", api_key_env="GROQ_API_KEY", max_requests_per_run=2
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=config,
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-20b",
+    )
+
+    assert calls == 1
+    assert "quota exceeded" in payload["synthesis"]["provider"]["fallback_reason"]
+
+
+def test_live_synthesis_drops_invalid_per_ticker_symbol_and_backfills(monkeypatch) -> None:
+    response = _valid_response()
+    response["per_ticker"][0]["symbol"] = "TSLA"
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=True,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    symbols = {item["symbol"]: item["status"] for item in synthesis["per_ticker"]}
+    assert symbols == {"SPY": "insufficient_evidence", "NVDA": "insufficient_evidence"}
+
+
+def test_disabled_live_llm_produces_provider_only_fallback() -> None:
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_provider_config(),
+        use_live_llm=False,
+        provider_name="groq",
+        model="openai/gpt-oss-120b",
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["live_api_enabled"] is False
+    assert synthesis["provider"]["fallback_reason"] == "live LLM not requested"
+
+
+# --- live synthesis: Gemini multi-batch full-watchlist path -----------------
+
+
+def test_gemini_batches_full_watchlist_and_merges_per_ticker_results(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        packet = json.loads(prompt.split("\n\n", 1)[1])
+        symbol = packet["tickers"][0]["s"]
+        calls.append(symbol)
+        return json.dumps(_gemini_batch_response(symbol), ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    sleeps: list[float] = []
+    payload = _multi_ticker_payload(["AAPL", "MSFT", "NVDA"])
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_gemini_provider_config(tokens_per_minute_budget=1),
+        use_live_llm=True,
+        provider_name="gemini",
+        model="gemini-2.5-flash",
+        sleep=sleeps.append,
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert synthesis["provider"]["name"] == "gemini"
+    assert [item["symbol"] for item in synthesis["per_ticker"]] == ["AAPL", "MSFT", "NVDA"]
+    assert calls == ["AAPL", "MSFT", "NVDA"]
+    assert len(sleeps) == 2
+
+
+def test_gemini_batches_cap_at_the_empirical_schema_limit_not_the_token_budget(
+    monkeypatch,
+) -> None:
+    # A generous token budget alone would let plan_batches group all 5 symbols
+    # into one request (its own default batch_size_target is 8); this must
+    # still split into batches no larger than GEMINI_BATCH_SIZE_TARGET, since
+    # that cap exists for a schema-complexity reason token accounting can't see.
+    symbols = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN"]
+    batch_sizes: list[int] = []
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        batch_sizes.append(json_schema["properties"]["per_ticker"]["maxItems"])
+        packet = json.loads(prompt.split("\n\n", 1)[1])
+        symbol = packet["tickers"][0]["s"]
+        return json.dumps(_gemini_batch_response(symbol), ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _multi_ticker_payload(symbols)
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_gemini_provider_config(tokens_per_minute_budget=10_000_000),
+        use_live_llm=True,
+        provider_name="gemini",
+        model="gemini-3.5-flash",
+        sleep=lambda _seconds: None,
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["fallback_reason"] is None
+    assert len(synthesis["per_ticker"]) == len(symbols)
+    assert batch_sizes, "expected at least one batched request"
+    assert all(size <= 3 for size in batch_sizes)
+    assert len(batch_sizes) > 1, "5 symbols at a target of 3 must span more than one batch"
+
+
+def test_gemini_batch_failure_falls_back_without_partial_synthesis(monkeypatch) -> None:
+    def fake_request(provider, *, prompt, model, json_schema):
+        raise ProviderCallError("rate limited")
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _multi_ticker_payload(["AAPL", "MSFT"])
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_gemini_provider_config(tokens_per_minute_budget=1),
+        use_live_llm=True,
+        provider_name="gemini",
+        model="gemini-2.5-flash",
+        sleep=lambda _seconds: None,
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["live_api_enabled"] is False
+    assert "rate limited" in synthesis["provider"]["fallback_reason"]
+
+
+def test_gemini_failure_automatically_falls_back_to_groq_when_configured(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        if provider.name == "gemini":
+            calls.append("gemini")
+            raise ProviderCallError("model retired: 404")
+        calls.append("groq")
+        return json.dumps(_valid_response(), ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    provider_config = ProviderConfig(
+        live_api_enabled=True,
+        default_llm_provider="gemini",
+        providers={
+            "gemini": ProviderDefinition(
+                name="gemini",
+                api_key_env="GEMINI_API_KEY",
+                max_requests_per_run=1,
+                requests_per_minute=10,
+                tokens_per_minute_budget=100000,
+            ),
+            "groq": ProviderDefinition(
+                name="groq",
+                api_key_env="GROQ_API_KEY",
+                max_requests_per_run=1,
+            ),
+        },
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=provider_config,
+        use_live_llm=True,
+        provider_name=None,
+        model="gemini-3.5-flash",
+        sleep=lambda _seconds: None,
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert calls == ["gemini", "groq"]
+    assert synthesis["provider"]["name"] == "groq"
+    assert synthesis["provider"]["model"] == "openai/gpt-oss-120b"
+    assert synthesis["provider"]["live_api_enabled"] is True
+    assert synthesis["provider"]["fallback_reason"] is None
+
+
+def test_no_groq_configured_still_falls_back_to_local_after_gemini_fails(monkeypatch) -> None:
+    def fake_request(provider, *, prompt, model, json_schema):
+        raise ProviderCallError("model retired: 404")
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _live_payload()
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_gemini_provider_config(tokens_per_minute_budget=100000),
+        use_live_llm=True,
+        provider_name="gemini",
+        model="gemini-3.5-flash",
+        sleep=lambda _seconds: None,
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert synthesis["provider"]["live_api_enabled"] is False
+    assert "model retired" in synthesis["provider"]["fallback_reason"]
+
+
+# --- fixtures ---------------------------------------------------------------
+
+
+def _insufficient_item(symbol: str) -> dict[str, object]:
     return {
-        "role": role,
+        "symbol": symbol,
         "status": "insufficient_evidence",
-        "view": "證據不足，暫不形成此角色判斷。",
+        "qualitative_view": "neutral",
+        "thesis": "同標的證據不足，暫不形成質化判斷。",
+        "bull_points": [],
+        "bear_points": [],
+        "catalysts": [],
+        "risk_flags": [],
         "evidence_refs": [],
         "source_ids": [],
+    }
+
+
+def _per_ticker_item(symbol: str) -> dict[str, object]:
+    return {
+        "symbol": symbol,
+        "status": "supported",
+        "qualitative_view": "constructive",
+        "thesis": f"{symbol} 二十日趨勢偏強，動能仍具支撐。",
+        "bull_points": [],
+        "bear_points": [],
+        "catalysts": [],
+        "risk_flags": [],
+        "evidence_refs": [f"technical:{symbol}:return_20d"],
+        "source_ids": [f"market-{symbol.lower()}"],
+    }
+
+
+def _gemini_batch_response(symbol: str) -> dict[str, object]:
+    # market-spy is always selected regardless of ticker_symbols scope (it
+    # backs the fixed "SPY technical source" and VIX macro lookups), so
+    # every batch's market_view can safely cite it without needing SPY in
+    # this batch's own ticker_symbols.
+    return {
+        "market_view": {
+            "regime": "risk-on",
+            "macro_view": "整體總經環境持平，暫無明顯變化。",
+            "technical_view": "技術證據不足，暫不形成方向判斷。",
+            "risk_chair_view": "風險官方維持中性立場，暫無需特別留意的訊號。",
+            "evidence_refs": ["macro:VIXCLS:level"],
+            "source_ids": ["market-spy"],
+        },
+        "market_drivers": [],
+        "watchlist_view": {
+            "claim_type": "risk",
+            "summary": "觀察清單風險集中於科技與成長因子。",
+            "risk_level": "medium",
+            "evidence_refs": ["macro:VIXCLS:level"],
+            "source_ids": ["market-spy"],
+        },
+        "per_ticker": [_per_ticker_item(symbol)],
+        "catalysts": [],
+        "risk_summary": [],
+    }
+
+
+def _multi_ticker_payload(symbols: list[str]) -> dict[str, object]:
+    return {
+        "report_type": "daily",
+        "report_date": "2026-07-02",
+        "market_overview": {
+            "regime": "risk-on",
+            "macro": {"VIXCLS": {"value": 16.0, "change": -0.2, "source_id": "market-spy"}},
+        },
+        "tickers": [
+            {
+                "symbol": symbol,
+                "stance": "watch",
+                "score": 10,
+                "confidence": 0.6,
+                "market_metrics": {"return_20d": 5.0, "relative_strength_20d": 1.0},
+                "source_ids": [f"market-{symbol.lower()}"],
+            }
+            for symbol in symbols
+        ],
+        "source_catalog": [
+            {"id": "market-spy", "source_type": "market", "symbols": ["SPY"]},
+            *[
+                {"id": f"market-{symbol.lower()}", "source_type": "market", "symbols": [symbol]}
+                for symbol in symbols
+            ],
+        ],
     }
 
 
@@ -1847,48 +1687,18 @@ def _valid_response() -> dict[str, object]:
             "risk_level": "medium",
             "evidence_refs": ["source:news-nvda"],
         },
-        "focus_tickers": [
+        "per_ticker": [
             {
                 "symbol": "NVDA",
-                "ai_stance": "buy",
-                "analyst_views": [
-                    {
-                        "role": "technical",
-                        "status": "supported",
-                        "view": "二十日相對強弱維持正向。",
-                        "evidence_refs": ["technical:NVDA:return_20d"],
-                        "source_ids": ["market-nvda"],
-                    },
-                    {
-                        "role": "news_event",
-                        "status": "supported",
-                        "view": "公司事件主體已確認。",
-                        "evidence_refs": ["source:news-nvda"],
-                        "source_ids": ["news-nvda"],
-                    },
-                ],
-                "bull_case": {
-                    "role": "bull",
-                    "status": "supported",
-                    "view": "趨勢與公司事件同時提供正向支持。",
-                    "evidence_refs": ["technical:NVDA:return_20d", "source:news-nvda"],
-                    "source_ids": ["market-nvda", "news-nvda"],
-                },
-                "bear_case": {
-                    "role": "bear",
-                    "status": "supported",
-                    "view": "短期波動仍可能削弱趨勢延續性。",
-                    "evidence_refs": ["technical:NVDA:return_20d"],
-                    "source_ids": ["market-nvda"],
-                },
-                "risk_chair": {
-                    "ai_stance": "buy",
-                    "quant_alignment": "aligned",
-                    "conclusion": "證據支持偏多，但需持續確認趨勢。",
-                    "unresolved_unknown": "事件影響幅度仍待後續數據確認。",
-                    "evidence_refs": ["technical:NVDA:return_20d", "source:news-nvda"],
-                    "source_ids": ["market-nvda", "news-nvda"],
-                },
+                "status": "supported",
+                "qualitative_view": "constructive",
+                "thesis": "二十日相對強弱維持正向，公司事件主體已確認。",
+                "bull_points": ["趨勢與公司事件同時提供正向支持。"],
+                "bear_points": ["短期波動仍可能削弱趨勢延續性。"],
+                "catalysts": [],
+                "risk_flags": [],
+                "evidence_refs": ["technical:NVDA:return_20d", "source:news-nvda"],
+                "source_ids": ["market-nvda", "news-nvda"],
             }
         ],
         "catalysts": [],
@@ -1923,7 +1733,7 @@ def _evidence_index() -> dict[str, dict[str, object]]:
         },
         "technical:NVDA:return_20d": {
             "symbol": "NVDA",
-            "roles": ["technical", "bull", "bear", "risk_chair"],
+            "roles": ["technical", "mixed", "risk_chair"],
             "source_ids": ["market-nvda"],
             "observation_only": False,
             "value": 5.0,
@@ -1931,7 +1741,7 @@ def _evidence_index() -> dict[str, dict[str, object]]:
         },
         "source:news-nvda": {
             "symbol": "NVDA",
-            "roles": ["news_event", "bull", "bear", "risk_chair"],
+            "roles": ["news_event", "mixed", "risk_chair"],
             "source_ids": ["news-nvda"],
             "observation_only": False,
             "value": "公司事件",
@@ -1996,6 +1806,22 @@ def _provider_config() -> ProviderConfig:
                 name="groq",
                 api_key_env="GROQ_API_KEY",
                 max_requests_per_run=1,
+            )
+        },
+    )
+
+
+def _gemini_provider_config(*, tokens_per_minute_budget: int) -> ProviderConfig:
+    return ProviderConfig(
+        live_api_enabled=True,
+        default_llm_provider="gemini",
+        providers={
+            "gemini": ProviderDefinition(
+                name="gemini",
+                api_key_env="GEMINI_API_KEY",
+                max_requests_per_run=1,
+                requests_per_minute=10,
+                tokens_per_minute_budget=tokens_per_minute_budget,
             )
         },
     )

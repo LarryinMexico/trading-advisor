@@ -4,9 +4,9 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
 from trading_advisor.models import MarketBar, SourceItem
+from trading_advisor.net import RetryPolicy, http_get_text
 
 YAHOO_CHART_BASE_URL = "https://query1.finance.yahoo.com/v8/finance/chart"
 
@@ -115,22 +115,22 @@ def parse_yahoo_chart_json(
 
 
 def collect_yahoo_daily_item(symbol: str, *, timeout: float = 10.0) -> SourceItem:
-    request = Request(
+    json_text = http_get_text(
         build_yahoo_chart_url(symbol),
         headers={"User-Agent": "trading-advisor/0.1 local research"},
+        timeout=timeout,
+        policy=RetryPolicy(),
     )
-    with urlopen(request, timeout=timeout) as response:
-        json_text = response.read().decode("utf-8")
     return parse_yahoo_chart_json(symbol, json_text)
 
 
 def collect_yahoo_bars(symbol: str, *, timeout: float = 10.0) -> list[MarketBar]:
-    request = Request(
+    json_text = http_get_text(
         build_yahoo_chart_url(symbol),
         headers={"User-Agent": "trading-advisor/0.1 local research"},
+        timeout=timeout,
+        policy=RetryPolicy(),
     )
-    with urlopen(request, timeout=timeout) as response:
-        json_text = response.read().decode("utf-8")
     return parse_yahoo_chart_bars(symbol, json_text)
 
 

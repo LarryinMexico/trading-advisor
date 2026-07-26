@@ -1,6 +1,7 @@
 from trading_advisor.collectors.finnhub import (
     parse_company_news,
     parse_earnings_calendar,
+    parse_earnings_surprises,
     parse_market_news,
 )
 
@@ -134,3 +135,36 @@ def test_finnhub_earnings_calendar_filters_watchlist() -> None:
 
     assert [item.symbols for item in items] == [("NVDA",)]
     assert items[0].source_type == "event"
+
+
+def test_parse_earnings_surprises_extracts_percent_and_sorts_by_date() -> None:
+    surprises = parse_earnings_surprises(
+        "nvda",
+        [
+            {"period": "2026-04-23", "surprisePercent": 11.4458, "symbol": "NVDA"},
+            {"period": "2026-01-22", "surprisePercent": -2.1, "symbol": "NVDA"},
+        ],
+    )
+
+    assert [surprise.report_date for surprise in surprises] == ["2026-01-22", "2026-04-23"]
+    assert surprises[0].symbol == "NVDA"
+    assert surprises[1].surprise_pct == 11.4458
+
+
+def test_parse_earnings_surprises_skips_entries_missing_period_or_surprise() -> None:
+    surprises = parse_earnings_surprises(
+        "NVDA",
+        [
+            {"period": "2026-04-23"},  # no surprisePercent
+            {"surprisePercent": 5.0},  # no period
+            {"period": "", "surprisePercent": 5.0},  # blank period
+            {"period": "2026-01-22", "surprisePercent": "not-a-number"},
+        ],
+    )
+
+    assert surprises == []
+
+
+def test_parse_earnings_surprises_returns_empty_list_for_non_list_payload() -> None:
+    assert parse_earnings_surprises("NVDA", {"unexpected": "shape"}) == []
+    assert parse_earnings_surprises("NVDA", None) == []

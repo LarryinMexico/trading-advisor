@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -41,7 +42,7 @@ from trading_advisor.reports.evidence_first import build_evidence_first_payload
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
-from trading_advisor.reports.status import synthesis_status_line
+from trading_advisor.reports.status import repair_count_warning, synthesis_status_line
 from trading_advisor.settings import (
     SymbolConfig,
     load_env_file,
@@ -123,11 +124,13 @@ def run_daily_report(
     fundamentals_by_symbol = {}
     provider_health = []
     provider_results: list[ProviderResult[object]] = []
-    if use_live_data:
-        with connect_database(db_path) as cache_conn:
-            initialize_database(cache_conn, schema_path)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    with connect_database(db_path) as conn:
+        initialize_database(conn, schema_path)
+        if use_live_data:
             cached_market_caps = load_cached_finnhub_market_caps(
-                cache_conn,
+                conn,
                 symbols=watchlist.tickers,
                 as_of_date=report_date,
             )
@@ -136,89 +139,93 @@ def run_daily_report(
                 for symbol in watchlist.tickers
                 if (
                     snapshot := load_latest_fundamental_snapshot(
-                        cache_conn,
+                        conn,
                         symbol=symbol,
                     )
                 )
                 is not None
             }
-        live_result = collect_research_data(
-            watchlist=watchlist.tickers,
-            symbol_config=symbols,
-            universe=market_universe,
-            report_date=report_date,
-            generated_at=generated_at,
-            cached_market_caps=cached_market_caps,
-            cached_fundamentals=cached_fundamentals,
-        )
-        items.extend(live_result.items)
-        bars_by_symbol.update(live_result.bars_by_symbol)
-        fundamentals_by_symbol.update(live_result.fundamentals_by_symbol)
-        provider_health.extend(live_result.health)
-        provider_results.extend(live_result.provider_results)
-        report_warnings.extend(live_result.warnings)
-    if stooq_csv_dir is not None:
-        items.extend(load_stooq_csv_dir_items(watchlist.tickers, stooq_csv_dir))
-    if sec_submissions_dir is not None or sec_companyfacts_dir is not None:
-        missing_cik_symbols = [
-            symbol for symbol in watchlist.tickers if symbol not in symbols.cik_by_symbol
-        ]
-        report_warnings.extend(f"SEC CIK missing for {symbol}." for symbol in missing_cik_symbols)
-        if sec_submissions_dir is not None and sec_companyfacts_dir is not None:
-            sec_result = load_sec_fixture_dir_items(
-                symbols_to_cik={
-                    symbol: cik
-                    for symbol, cik in symbols.cik_by_symbol.items()
-                    if symbol in watchlist.tickers
-                },
-                submissions_dir=sec_submissions_dir,
-                companyfacts_dir=sec_companyfacts_dir,
-                forms=sec_forms,
-                lookback_days=sec_lookback_days,
-                as_of_date=report_date,
-            )
-            items.extend(sec_result.items)
-            report_warnings.extend(sec_result.warnings)
-    for rss_xml_path in rss_xml_paths or []:
-        items.extend(
-            load_rss_xml_path_items(
-                rss_xml_path,
+            live_result = collect_research_data(
                 watchlist=watchlist.tickers,
-                aliases_by_symbol=symbols.aliases_by_symbol,
+                symbol_config=symbols,
+                universe=market_universe,
+                report_date=report_date,
+                generated_at=generated_at,
+                cached_market_caps=cached_market_caps,
+                cached_fundamentals=cached_fundamentals,
+                conn=conn,
             )
-        )
-    configured_feeds = (
-        [feed for feed in rss_feeds.feeds if feed.enabled]
-        if use_config_rss_feeds or use_live_data
-        else []
-    )
-    for feed in configured_feeds:
-        items.extend(
-            _collect_rss_url_items(
-                feed.url,
-                watchlist.tickers,
-                symbols.aliases_by_symbol,
-                feed_name=feed.name,
-                category=feed.category,
+            items.extend(live_result.items)
+            bars_by_symbol.update(live_result.bars_by_symbol)
+            fundamentals_by_symbol.update(live_result.fundamentals_by_symbol)
+            provider_health.extend(live_result.health)
+            provider_results.extend(live_result.provider_results)
+            report_warnings.extend(live_result.warnings)
+        if stooq_csv_dir is not None:
+            items.extend(load_stooq_csv_dir_items(watchlist.tickers, stooq_csv_dir))
+        if sec_submissions_dir is not None or sec_companyfacts_dir is not None:
+            missing_cik_symbols = [
+                symbol for symbol in watchlist.tickers if symbol not in symbols.cik_by_symbol
+            ]
+            report_warnings.extend(
+                f"SEC CIK missing for {symbol}." for symbol in missing_cik_symbols
             )
+            if sec_submissions_dir is not None and sec_companyfacts_dir is not None:
+                sec_result = load_sec_fixture_dir_items(
+                    symbols_to_cik={
+                        symbol: cik
+                        for symbol, cik in symbols.cik_by_symbol.items()
+                        if symbol in watchlist.tickers
+                    },
+                    submissions_dir=sec_submissions_dir,
+                    companyfacts_dir=sec_companyfacts_dir,
+                    forms=sec_forms,
+                    lookback_days=sec_lookback_days,
+                    as_of_date=report_date,
+                )
+                items.extend(sec_result.items)
+                report_warnings.extend(sec_result.warnings)
+        for rss_xml_path in rss_xml_paths or []:
+            items.extend(
+                load_rss_xml_path_items(
+                    rss_xml_path,
+                    watchlist=watchlist.tickers,
+                    aliases_by_symbol=symbols.aliases_by_symbol,
+                )
+            )
+        configured_feeds = (
+            [feed for feed in rss_feeds.feeds if feed.enabled]
+            if use_config_rss_feeds or use_live_data
+            else []
         )
-    for rss_url in rss_urls or []:
-        items.extend(_collect_rss_url_items(rss_url, watchlist.tickers, symbols.aliases_by_symbol))
-    if use_stooq_live and not use_live_data:
-        items.extend(_collect_stooq_live_items(watchlist.tickers))
-    if use_sec_live and not use_live_data:
-        sec_items, sec_warnings = _collect_sec_live_items(
-            watchlist=watchlist.tickers,
-            symbol_config=symbols,
-            lookback_days=sec_lookback_days,
-            report_date=report_date,
-        )
-        items.extend(sec_items)
-        report_warnings.extend(sec_warnings)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    with connect_database(db_path) as conn:
-        initialize_database(conn, schema_path)
+        for feed in configured_feeds:
+            items.extend(
+                _collect_rss_url_items(
+                    feed.url,
+                    watchlist.tickers,
+                    symbols.aliases_by_symbol,
+                    feed_name=feed.name,
+                    category=feed.category,
+                    conn=conn,
+                )
+            )
+        for rss_url in rss_urls or []:
+            items.extend(
+                _collect_rss_url_items(
+                    rss_url, watchlist.tickers, symbols.aliases_by_symbol, conn=conn
+                )
+            )
+        if use_stooq_live and not use_live_data:
+            items.extend(_collect_stooq_live_items(watchlist.tickers))
+        if use_sec_live and not use_live_data:
+            sec_items, sec_warnings = _collect_sec_live_items(
+                watchlist=watchlist.tickers,
+                symbol_config=symbols,
+                lookback_days=sec_lookback_days,
+                report_date=report_date,
+            )
+            items.extend(sec_items)
+            report_warnings.extend(sec_warnings)
         upsert_source_items(conn, items)
         index_source_items(conn, items)
         for health in provider_health:
@@ -278,6 +285,9 @@ def run_daily_report(
                 provider_name=llm_provider,
                 model=llm_model,
             )
+        warning = repair_count_warning(payload)
+        if warning:
+            payload["warnings"] = [*payload.get("warnings", []), warning]
         synthesis_status = synthesis_status_line(payload)
         json_text = render_json(payload)
         markdown = render_markdown(payload)
@@ -389,6 +399,7 @@ def _collect_rss_url_items(
     *,
     feed_name: str | None = None,
     category: str = "news",
+    conn: sqlite3.Connection | None = None,
 ) -> list[object]:
     try:
         return collect_rss_url_items(
@@ -397,9 +408,10 @@ def _collect_rss_url_items(
             aliases_by_symbol=aliases_by_symbol,
             feed_name=feed_name,
             category=category,
+            conn=conn,
         )
-    except (OSError, TimeoutError, ValueError):
-        print("Skipping one unavailable configured RSS source.")
+    except (OSError, TimeoutError, ValueError) as exc:
+        print(f"Skipping unavailable RSS source {feed_name or url}: {exc}")
         return []
 
 

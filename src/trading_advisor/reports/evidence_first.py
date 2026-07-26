@@ -3,20 +3,18 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from trading_advisor.analytics import factors
 from trading_advisor.analytics.fundamental_validation import validate_fundamental_snapshot
 from trading_advisor.analytics.market import compute_market_metrics, compute_market_regime
 from trading_advisor.analytics.market_session import completed_daily_bar_cutoff
-from trading_advisor.analytics.scoring import (
-    build_strategic_signal,
-    build_tactical_signal,
-    derive_strategic_components,
-    signal_agreement,
-)
+from trading_advisor.analytics.scoring import build_strategic_signal, build_tactical_signal
 from trading_advisor.collectors.live_data import market_bars_source_item
 from trading_advisor.memory.evidence import evidence_source_payload, select_evidence_for_symbol
 from trading_advisor.models import FundamentalSnapshot, MarketBar, SourceItem
 from trading_advisor.reports.builder import validate_report_payload
 from trading_advisor.settings import MarketUniverseConfig, SymbolConfig
+
+_STANCE_SUPPRESSING_CALIBRATION_STATUSES = frozenset({"failed", "stale"})
 
 
 def build_evidence_first_payload(
@@ -57,6 +55,8 @@ def build_evidence_first_payload(
         _ticker_row(
             symbol=symbol,
             items=all_items,
+            bars=bars_by_symbol.get(symbol),
+            benchmark_bars=None if symbol == "SPY" else benchmark,
             metrics=metrics_by_symbol.get(symbol),
             fundamental=fundamentals_by_symbol.get(symbol),
             market_regime=str(regime["label"]),
@@ -117,6 +117,8 @@ def _ticker_row(
     *,
     symbol: str,
     items: list[SourceItem],
+    bars: list[MarketBar] | None,
+    benchmark_bars: list[MarketBar] | None,
     metrics: dict[str, float | str] | None,
     fundamental: FundamentalSnapshot | None,
     market_regime: str,
@@ -142,6 +144,7 @@ def _ticker_row(
         eligible_items,
         max_direct=5,
         max_market_context=3,
+        as_of_date=report_date,
     )
     source_ids = [match.source_item.id for match in matches]
     evidence = [match.source_item.summary for match in matches]
@@ -153,69 +156,91 @@ def _ticker_row(
     directional_event_matches = [
         match for match in non_market_direct if _has_confirmed_directional_event(match)
     ]
-    coverage = 0.0
-    if metrics:
-        coverage += 0.8
-    if directional_event_matches:
-        coverage += 0.1
-    if usable_fundamental:
-        coverage += 0.1
     freshness = _freshness(metrics, report_date)
-    event_score = _event_score(directional_event_matches)
-    if metrics:
+    sessions_until_earnings = _sessions_until_earnings(items, symbol, report_date)
+    earnings_dampener, earnings_note = factors.earnings_proximity_dampener(
+        sessions_until_earnings=sessions_until_earnings
+    )
+
+    factor_snapshot: factors.FactorSnapshot | None = None
+    if bars:
+        try:
+            factor_snapshot = factors.compute_factor_snapshot(
+                bars,
+                benchmark_bars,
+                fundamentals=usable_fundamental.metrics if usable_fundamental else None,
+                earnings_events=None,
+                as_of=report_date,
+            )
+        except ValueError:
+            factor_snapshot = None
+
+    if factor_snapshot is not None:
         signal = build_tactical_signal(
             symbol,
-            metrics,
+            metrics or {},
+            factor_snapshot=factor_snapshot,
             market_regime=market_regime,
-            event_score=event_score,
-            coverage=min(1.0, coverage),
             freshness=freshness,
         )
+        signal["confidence"] = round(min(0.9, float(signal["confidence"]) * earnings_dampener), 3)
     else:
         signal = {
             "score": 0.0,
             "stance": "watch",
             "confidence": 0.0,
+            "coverage": 0.0,
             "dimensions": {},
             "trigger_condition": "行情資料不足，無法建立觸發條件。",
             "invalidation_condition": "行情資料不足，無法建立失效條件。",
         }
+    coverage = float(signal["coverage"])
     tactical_stance = str(signal["stance"])
-    stance = "watch" if calibration_status == "failed" else tactical_stance
+    stance = (
+        "watch"
+        if calibration_status in _STANCE_SUPPRESSING_CALIBRATION_STATUSES
+        else tactical_stance
+    )
     strategic_dimensions: dict[str, float] = {}
     strategic_score: float | None = None
     horizon = "swing"
-    if report_type == "weekly":
-        components, strategic_coverage = derive_strategic_components(
-            usable_fundamental.metrics if usable_fundamental else {},
-            tactical_score=float(signal["score"]),
-            event_score=event_score,
-            market_regime=market_regime,
-        )
+    if report_type == "weekly" and factor_snapshot is not None:
         strategic = build_strategic_signal(
             symbol,
-            components,
-            coverage=strategic_coverage,
+            factor_snapshot=factor_snapshot,
+            market_regime=market_regime,
             freshness=freshness,
         )
-        stance = "watch" if calibration_status == "failed" else str(strategic["stance"])
+        strategic["confidence"] = round(
+            min(0.9, float(strategic["confidence"]) * earnings_dampener), 3
+        )
+        stance = (
+            "watch"
+            if calibration_status in _STANCE_SUPPRESSING_CALIBRATION_STATUSES
+            else str(strategic["stance"])
+        )
         strategic_score = float(strategic["score"])
         strategic_dimensions = dict(strategic["dimensions"])
+        coverage = float(strategic["coverage"])
         signal = {**signal, "score": strategic["score"], "confidence": strategic["confidence"]}
+        horizon = "long-term"
+    elif report_type == "weekly":
         horizon = "long-term"
     rationale = (
         f"量化分數 {float(signal['score']):.1f}，市場環境為 {market_regime}；"
-        f"資料覆蓋率 {min(1.0, coverage):.0%}。"
+        f"資料覆蓋率 {coverage:.0%}。"
     )
     risks = ["訊號可能因市場環境或新事件快速改變。"]
     if freshness < 1:
         risks.append("行情新鮮度不足，判斷可信度已下調。")
     if not non_market_direct:
         risks.append("目前缺少高相關個股事件或新聞證據。")
-    if calibration_status == "failed":
+    if calibration_status in _STANCE_SUPPRESSING_CALIBRATION_STATUSES:
         risks.append("歷史校準未顯示穩定預測力，stance 已降級為 watch。")
     if fundamental_validation.issues:
         risks.append("基本面資料未納入分數：" + "、".join(fundamental_validation.issues) + "。")
+    if earnings_note:
+        risks.append(earnings_note)
     score_value = float(signal["score"])
     quality_dimensions = strategic_dimensions if report_type == "weekly" else signal["dimensions"]
     return {
@@ -232,15 +257,15 @@ def _ticker_row(
             tactical_stance=tactical_stance,
             calibration_status=calibration_status,
         ),
-        "coverage": round(min(1.0, coverage), 2),
+        "coverage": round(coverage, 2),
         "quality_components": {
-            "coverage": round(min(1.0, coverage), 2),
+            "coverage": round(coverage, 2),
             "market_coverage": 1.0 if metrics else 0.0,
             "confirmed_event_coverage": 1.0 if directional_event_matches else 0.0,
             "fundamental_valid": fundamental_validation.is_valid,
             "fundamental_status": fundamental_validation.status,
             "freshness": freshness,
-            "signal_agreement": round(signal_agreement(quality_dimensions), 2),
+            "signal_agreement": round(factors.signal_agreement(quality_dimensions), 2),
         },
         "rationale": rationale,
         "evidence": evidence,
@@ -248,6 +273,7 @@ def _ticker_row(
         "risks": risks,
         "source_ids": source_ids,
         "market_metrics": metrics or {},
+        "data_quality": "ok" if metrics else "missing_bars",
         "fundamentals": usable_fundamental.metrics if usable_fundamental else {},
         "fundamental_period_end": fundamental.period_end if fundamental else None,
         "fundamental_period_type": fundamental.period_type if fundamental else "unavailable",
@@ -282,15 +308,37 @@ def _signal_label(*, score: float, tactical_stance: str, calibration_status: str
     return "neutral"
 
 
-def _event_score(matches: list[object]) -> float:
-    directions: list[float] = []
-    for match in matches:
-        source_item = getattr(match, "source_item", None)
-        raw = getattr(source_item, "raw", {})
-        direction = raw.get("event_direction") if isinstance(raw, dict) else None
-        if isinstance(direction, int | float):
-            directions.append(max(-1.0, min(1.0, float(direction))) * 100)
-    return sum(directions) / len(directions) if directions else 0.0
+def _sessions_until_earnings(
+    items: list[SourceItem],
+    symbol: str,
+    report_date: str,
+) -> int | None:
+    """Calendar-day distance to the symbol's next scheduled earnings report.
+
+    A rough proxy for trading sessions (earnings_proximity_dampener's ≤3
+    threshold isn't sensitive to the calendar/trading-day distinction).
+    """
+    normalized_symbol = symbol.strip().upper()
+    try:
+        as_of = date.fromisoformat(report_date)
+    except ValueError:
+        return None
+    upcoming_dates: list[date] = []
+    for item in items:
+        if item.raw.get("event_type") != "earnings":
+            continue
+        if normalized_symbol not in {str(value).upper() for value in item.symbols}:
+            continue
+        event_date_value = item.raw.get("event_date") or item.published_at
+        try:
+            event_date = date.fromisoformat(str(event_date_value))
+        except (TypeError, ValueError):
+            continue
+        if event_date >= as_of:
+            upcoming_dates.append(event_date)
+    if not upcoming_dates:
+        return None
+    return (min(upcoming_dates) - as_of).days
 
 
 def _has_confirmed_directional_event(match: object) -> bool:

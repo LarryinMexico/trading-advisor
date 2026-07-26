@@ -55,6 +55,23 @@ def test_report_payload_and_renderers_cover_required_outputs() -> None:
     assert all(row["evidence_sources"] for row in payload["tickers"])
 
 
+def test_sample_report_never_fabricates_a_directional_stance_from_keywords() -> None:
+    items = load_fixture_source_items(ROOT / "tests/fixtures/sample_report/source_items.json")
+
+    payload = build_sample_report_payload(items, report_date="2026-06-08")
+
+    rows_by_symbol = {row["symbol"]: row for row in payload["tickers"]}
+    # MSFT summary contains "resilient" and "margin pressure"; TSLA summary
+    # contains "revised lower" -- keyword-matching used to read these as
+    # buy/hold/sell. Without a deterministic quant score behind them, every
+    # row must stay watch with zero confidence and an explicit degraded reason.
+    for symbol in ("MSFT", "TSLA", "SPY"):
+        row = rows_by_symbol[symbol]
+        assert row["stance"] == "watch"
+        assert row["confidence"] == 0.0
+        assert row["degraded_reason"]
+
+
 def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     payload = {
         "report_type": "daily",
@@ -122,9 +139,9 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
                 "trigger_condition": "站穩 20 日均線。",
                 "invalidation_condition": "跌破 50 日均線。",
                 "score_dimensions": {
-                    "trend": 100.0,
-                    "relative_strength": 50.0,
-                    "regime": 100.0,
+                    "trend_dist": 2.0,
+                    "rel_strength_63d": 1.5,
+                    "mom_12_1": 2.0,
                 },
                 "source_ids": ["market-msft"],
             }
@@ -162,48 +179,18 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
                 "risk_level": "medium",
                 "source_ids": ["market-msft"],
             },
-            "focus_tickers": [
+            "per_ticker": [
                 {
                     "symbol": "MSFT",
-                    "ai_stance": "buy",
-                    "analyst_views": [
-                        {
-                            "role": "technical",
-                            "status": "supported",
-                            "view": "趨勢與相對強弱同步改善。",
-                            "evidence_refs": ["technical:MSFT:return_20d"],
-                            "source_ids": ["market-msft"],
-                        },
-                        {
-                            "role": "fundamental",
-                            "status": "insufficient_evidence",
-                            "view": "基本面證據不足。",
-                            "evidence_refs": [],
-                            "source_ids": [],
-                        },
-                    ],
-                    "bull_case": {
-                        "role": "bull",
-                        "status": "supported",
-                        "view": "趨勢延續可支持偏多觀點。",
-                        "evidence_refs": ["technical:MSFT:return_20d"],
-                        "source_ids": ["market-msft"],
-                    },
-                    "bear_case": {
-                        "role": "bear",
-                        "status": "supported",
-                        "view": "利率上行仍可能壓縮估值。",
-                        "evidence_refs": ["technical:MSFT:return_20d"],
-                        "source_ids": ["market-msft"],
-                    },
-                    "risk_chair": {
-                        "ai_stance": "buy",
-                        "quant_alignment": "aligned",
-                        "conclusion": "Quant 與 AI 一致偏多。",
-                        "unresolved_unknown": "後續基本面仍待確認。",
-                        "evidence_refs": ["technical:MSFT:return_20d"],
-                        "source_ids": ["market-msft"],
-                    },
+                    "status": "supported",
+                    "qualitative_view": "constructive",
+                    "thesis": "趨勢與相對強弱同步改善。",
+                    "bull_points": ["趨勢延續可支持偏多觀點。"],
+                    "bear_points": ["利率上行仍可能壓縮估值。"],
+                    "catalysts": [],
+                    "risk_flags": [],
+                    "evidence_refs": ["technical:MSFT:return_20d"],
+                    "source_ids": ["market-msft"],
                 }
             ],
             "catalysts": [],
@@ -228,113 +215,57 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "市場環境" in html
     assert "報告生成 2026-07-06T17:36:57+08:00" in html
     assert "行情截至 2026-07-02" in html
-    assert "宏觀最新資料至 2026-07-01" in html
+    assert "宏觀資料截至 2026-07-01" in html
     assert "已完成交易日收盤" in html
-    assert "不含盤前與盤中即時報價" in html
-    assert "上一交易日與市場驅動" in html
+    assert "不含盤前盤中即時報價" in html
+    assert "上一交易日與市場驅動" not in html
     assert "昨夜" not in html
     assert "觀察清單總覽" in html
     assert "風險偏好不均" in html
     assert "持股損益" not in html
     assert "總成本" not in html
-    assert "市場投資委員會" in html
-    assert "Macro" in html
-    assert "Quant/Technical" in html
-    assert "Risk Chair" in html
-    assert "Technical" in html
-    assert "Fundamental" in html
-    assert "News/Event" in html
-    assert "Bull" in html
-    assert "Bear" in html
-    assert "基本面證據不足" in html
-    assert "證據不足，暫不形成此角色判斷" in html
-    assert "角色支撐 4/6" in html
-    assert "AI 證據偏弱" not in html
-    assert "重點標的委員會" in html
-    assert "關鍵分歧與觀察條件" in html
-    assert "觀察條件" in html
-    assert "失效觀察" in html
+    assert "市場投資委員會" not in html
+    assert "個股質化觀點" in html
+    assert "趨勢與相對強弱同步改善" in html
+    assert "趨勢延續可支持偏多觀點" in html
+    assert "利率上行仍可能壓縮估值" in html
+    assert "關鍵分歧與觀察條件" not in html
     assert "站穩 20 日均線" in html
     assert "跌破 50 日均線" in html
-    assert "完整觀察清單" in html
-    assert "資料／訊號品質" in html
+    assert "觀察清單總表" in html
+    assert "信號品質" not in html
+    assert "今日變化" in html
+    assert 'id="ticker-MSFT"' in html
+    assert 'href="#ticker-MSFT"' in html
     assert "relative_strength" not in html
-    assert "20日相對報酬差" in html
+    assert "63日相對報酬差" in html
     assert "6 項中" in html
     assert "分數怎麼看" in html
-    assert "趨勢 25%" in html
+    assert "趨勢乖離 16%" in html
     assert "資料／訊號品質不是勝率" in html
     assert "風險與資料品質" in html
     assert "https://example.com/msft" in html
     assert "附件" not in html
     assert "404" not in html
 
-    weak_focus = payload["investment_synthesis"]["focus_tickers"][0]
-    weak_focus["analyst_views"] = [
-        {
-            "role": "technical",
-            "status": "insufficient_evidence",
-            "view": "技術面證據不足。",
-            "evidence_refs": [],
-            "source_ids": [],
-        },
-        {
-            "role": "fundamental",
-            "status": "insufficient_evidence",
-            "view": "基本面證據不足。",
-            "evidence_refs": [],
-            "source_ids": [],
-        },
-        {
-            "role": "news_event",
-            "status": "insufficient_evidence",
-            "view": "事件證據不足。",
-            "evidence_refs": [],
-            "source_ids": [],
-        },
-    ]
-    weak_focus["bull_case"] = {
-        "role": "bull",
-        "status": "insufficient_evidence",
-        "view": "多方證據不足。",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
-    weak_focus["bear_case"] = {
-        "role": "bear",
-        "status": "insufficient_evidence",
-        "view": "空方證據不足。",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
+    weak_item = payload["investment_synthesis"]["per_ticker"][0]
+    weak_item["status"] = "insufficient_evidence"
+    weak_item["qualitative_view"] = "neutral"
+    weak_item["thesis"] = "同標的證據不足，暫不形成質化判斷。"
+    weak_item["bull_points"] = []
+    weak_item["bear_points"] = []
+    weak_item["evidence_refs"] = []
+    weak_item["source_ids"] = []
 
     weak_html = render_email_summary(payload)
 
-    assert "角色支撐 1/6" in weak_html
-    assert "AI 證據偏弱" in weak_html
-
-    payload["source_catalog"].append(
-        {
-            "id": "fred-vix",
-            "provider": "fred",
-            "source_type": "macro",
-            "symbols": [],
-            "title": "VIX",
-            "url": "https://example.com/vix",
-        }
-    )
-    weak_focus["analyst_views"][0] = {
-        "role": "technical",
-        "status": "supported",
-        "view": "二十日趨勢仍提供支撐。",
-        "evidence_refs": ["technical:MSFT:return_20d"],
-        "source_ids": ["market-msft"],
-    }
-    weak_focus["risk_chair"]["source_ids"] = ["fred-vix"]
-    macro_chair_html = render_email_summary(payload)
-
-    assert "角色支撐 1/6" in macro_chair_html
-    assert "AI 證據偏弱" in macro_chair_html
+    assert "個股質化觀點" in weak_html
+    assert "AI 證據不足，暫不形成質化判斷。" in weak_html
+    assert "同標的證據不足" not in weak_html
+    # The deterministic parts of the card (score breakdown, trigger
+    # condition) must survive even when the AI-supplied content is dropped.
+    assert "分數組成" in weak_html
+    assert "站穩 20 日均線" in weak_html
 
     payload["investment_synthesis"]["watchlist_view"]["summary"] = (
         "觀察清單風險證據有限，暫以中性風險處理。"
@@ -345,18 +276,14 @@ def test_email_summary_is_chinese_evidence_first_and_self_contained() -> None:
     assert "整體風險：中（證據有限）" in limited_html
     assert "整體風險：高（證據有限）" not in limited_html
 
-    weak_focus["risk_chair"]["ai_stance"] = "watch"
-    weak_focus["analyst_views"][0] = {
-        "role": "technical",
-        "status": "insufficient_evidence",
-        "view": "技術面證據不足。",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
-    weak_focus["risk_chair"]["source_ids"] = []
+    payload["investment_synthesis"]["per_ticker"] = []
     no_support_html = render_email_summary(payload)
 
-    assert "目前沒有足夠證據形成重點標的" in no_support_html
+    # Every ticker still gets a card even with no per_ticker AI content --
+    # the deterministic score breakdown and trigger condition still render.
+    assert "個股質化觀點" in no_support_html
+    assert "AI 證據不足，暫不形成質化判斷。" in no_support_html
+    assert "分數組成" in no_support_html
 
 
 def test_email_uses_watchlist_quant_stance_without_holdings() -> None:
@@ -389,9 +316,8 @@ def test_email_marks_controlled_synthesis_fallback_as_deterministic_only() -> No
     assert "AI 委員會本次不可用" in html
     assert "僅呈現已驗證資料" in html
     assert "確定性市場摘要" in html
-    assert "風險摘要" in html
+    assert "風險與資料品質" in html
     assert "AI 本次未產生觀察清單總覽" in html
-    assert "AI 本次未產生重點標的二階觀點" in html
     assert "本信僅包含通過 readiness 的確定性研究內容" in html
     assert fallback_reason not in html
 
@@ -401,16 +327,16 @@ def test_spy_score_summary_omits_self_relative_strength() -> None:
         {
             "symbol": "SPY",
             "score_dimensions": {
-                "trend": 100.0,
-                "relative_strength": 100.0,
-                "regime": 100.0,
+                "trend_dist": 2.0,
+                "rel_strength_63d": 2.0,
+                "mom_12_1": 2.0,
             },
         },
         weekly=False,
     )
 
-    assert "趨勢" in summary
-    assert "20日相對報酬差" not in summary
+    assert "趨勢乖離" in summary
+    assert "63日相對報酬差" not in summary
 
 
 def test_email_renders_rule_labels_strategic_date_and_quality_components() -> None:
@@ -447,10 +373,9 @@ def test_email_renders_rule_labels_strategic_date_and_quality_components() -> No
         }
     )
 
-    assert "Tactical 規則 Buy / Strategic 規則 Buy（截至 2026-07-04）" in html
-    assert "資料／訊號 80%" in html
-    assert "資料完整 90% / 新鮮 100% / 因子一致 75%" in html
-    assert "基本面 有效 / 事件 無方向證據" in html
+    assert ">Buy<" in html
+    assert "Strategic Buy（截至 2026-07-04）" in html
+    assert "規則" not in html
 
 
 def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() -> None:
@@ -503,7 +428,7 @@ def test_email_renders_deterministic_upcoming_events_when_llm_catalysts_empty() 
             "market_view": {},
             "market_drivers": [],
             "watchlist_view": {},
-            "focus_tickers": [],
+            "per_ticker": [],
             "catalysts": [],
             "risk_summary": [],
             "provider": {
@@ -576,7 +501,7 @@ def test_email_renders_calibration_banner_and_colored_signal_fields() -> None:
             "market_view": {},
             "market_drivers": [],
             "watchlist_view": {},
-            "focus_tickers": [],
+            "per_ticker": [],
             "catalysts": [],
             "risk_summary": [],
             "provider": {
@@ -638,41 +563,19 @@ def test_email_uses_deterministic_role_facts_over_model_numeric_view() -> None:
             "market_view": {},
             "market_drivers": [],
             "watchlist_view": {},
-            "focus_tickers": [
+            "per_ticker": [
                 {
                     "symbol": "JPM",
-                    "ai_stance": "buy",
-                    "analyst_views": [
-                        {
-                            "role": "technical",
-                            "status": "supported",
-                            "view": "JPM 20日相對強弱低於SPY。",
-                            "deterministic_facts": ["20日相對報酬差 +5.18 個百分點。"],
-                            "evidence_refs": ["technical:JPM:relative_strength_20d"],
-                            "source_ids": ["market-jpm"],
-                        }
-                    ],
-                    "bull_case": {
-                        "role": "bull",
-                        "status": "insufficient_evidence",
-                        "view": "證據不足，暫不形成此角色判斷。",
-                        "evidence_refs": [],
-                        "source_ids": [],
-                    },
-                    "bear_case": {
-                        "role": "bear",
-                        "status": "insufficient_evidence",
-                        "view": "證據不足，暫不形成此角色判斷。",
-                        "evidence_refs": [],
-                        "source_ids": [],
-                    },
-                    "risk_chair": {
-                        "ai_stance": "buy",
-                        "quant_alignment": "aligned",
-                        "conclusion": "證據支持偏多，但需持續確認趨勢。",
-                        "evidence_refs": ["technical:JPM:relative_strength_20d"],
-                        "source_ids": ["market-jpm"],
-                    },
+                    "status": "supported",
+                    "qualitative_view": "constructive",
+                    "thesis": "JPM 20日相對強弱低於SPY。",
+                    "deterministic_facts": ["20日相對報酬差 +5.18 個百分點。"],
+                    "bull_points": [],
+                    "bear_points": [],
+                    "catalysts": [],
+                    "risk_flags": [],
+                    "evidence_refs": ["technical:JPM:relative_strength_20d"],
+                    "source_ids": ["market-jpm"],
                 }
             ],
             "catalysts": [],
@@ -755,7 +658,7 @@ def test_email_market_committee_uses_deterministic_macro_facts_over_model_view()
             },
             "market_drivers": [],
             "watchlist_view": {},
-            "focus_tickers": [],
+            "per_ticker": [],
             "catalysts": [],
             "risk_summary": [],
             "provider": {
@@ -770,9 +673,10 @@ def test_email_market_committee_uses_deterministic_macro_facts_over_model_view()
 
     html = render_email_summary(payload)
 
-    assert "10Y 4.55（2026-07-08）（Δ +0.07）" in html
-    assert "VIX 16.13（2026-07-08）（Δ +0.56）" in html
-    assert "SPY 20日報酬 +1.10%" in html
+    assert "<strong>10Y</strong><br>4.55" in html
+    assert "Δ 0.07<br>2026-07-08" in html
+    assert "<strong>VIX</strong><br>16.13" in html
+    assert "Δ 0.56<br>2026-07-08" in html
     assert "收益率下降" not in html
     assert "VIX下降" not in html
     assert "SPY 20日報酬明顯轉弱" not in html

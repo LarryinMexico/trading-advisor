@@ -345,10 +345,17 @@ def test_evidence_first_daily_rejects_unknown_llm_source_id(tmp_path: Path) -> N
 
 def test_evidence_first_daily_rejects_ineligible_fundamental_claim(tmp_path: Path) -> None:
     payload = _evidence_payload()
-    payload["investment_synthesis"]["focus_tickers"] = [
+    payload["investment_synthesis"]["per_ticker"] = [
         {
-            "symbol": "MSFT",
-            "claim_type": "fundamental",
+            "symbol": "NVDA",
+            "status": "supported",
+            "qualitative_view": "neutral",
+            "thesis": "測試用途，證據來自不同標的。",
+            "bull_points": [],
+            "bear_points": [],
+            "catalysts": [],
+            "risk_flags": [],
+            "evidence_refs": ["source:market-msft"],
             "source_ids": ["market-msft"],
         }
     ]
@@ -377,41 +384,18 @@ def test_evidence_first_daily_rejects_directional_ambiguous_news(tmp_path: Path)
             "url": "https://example.com/competitor",
         }
     )
-    payload["investment_synthesis"]["focus_tickers"] = [
+    payload["investment_synthesis"]["per_ticker"] = [
         {
             "symbol": "MSFT",
-            "ai_stance": "buy",
-            "analyst_views": [
-                {
-                    "role": "news_event",
-                    "status": "supported",
-                    "view": "競爭對手事件可能帶來正面影響。",
-                    "evidence_refs": ["source:news-msft-related"],
-                    "source_ids": ["news-msft-related"],
-                }
-            ],
-            "bull_case": {
-                "role": "bull",
-                "status": "insufficient_evidence",
-                "view": "正面證據不足。",
-                "evidence_refs": [],
-                "source_ids": [],
-            },
-            "bear_case": {
-                "role": "bear",
-                "status": "insufficient_evidence",
-                "view": "負面證據不足。",
-                "evidence_refs": [],
-                "source_ids": [],
-            },
-            "risk_chair": {
-                "ai_stance": "buy",
-                "quant_alignment": "disagreed",
-                "conclusion": "事件可能形成正面影響。",
-                "unresolved_unknown": "事件主體尚未確認。",
-                "evidence_refs": ["source:news-msft-related"],
-                "source_ids": ["news-msft-related"],
-            },
+            "status": "supported",
+            "qualitative_view": "constructive",
+            "thesis": "競爭對手事件可能帶來正面影響。",
+            "bull_points": [],
+            "bear_points": [],
+            "catalysts": [],
+            "risk_flags": [],
+            "evidence_refs": ["source:news-msft-related"],
+            "source_ids": ["news-msft-related"],
         }
     ]
     json_path, html_path = _write_report(tmp_path, payload)
@@ -611,7 +595,7 @@ def _evidence_payload() -> dict[str, object]:
             "risk_level": "medium",
             "source_ids": ["market-msft"],
         },
-        "focus_tickers": [],
+        "per_ticker": [],
         "catalysts": [],
         "risk_summary": [],
         "provider": {

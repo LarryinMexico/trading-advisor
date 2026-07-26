@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from trading_advisor.models import SourceItem
 
 MARKET_CONTEXT_SYMBOLS = {"SPY", "QQQ", "TLT"}
 MARKET_CONTEXT_SOURCE_TYPES = {"market", "macro", "news", "research", "fixture"}
+
+# Freshness decays exponentially with the source's age (in days) at report
+# time: score = 5.0 * 2**(-age_days / half_life). Fast-moving news/events use
+# a short half-life; filings, fundamentals, and market data decay slower.
+_FAST_DECAY_SOURCE_TYPES = {"news", "event"}
+_FAST_DECAY_HALF_LIFE_DAYS = 3.0
+_SLOW_DECAY_HALF_LIFE_DAYS = 30.0
 
 
 @dataclass(frozen=True)
@@ -28,6 +36,7 @@ def select_evidence_for_symbol(
     max_market_context: int = 2,
     min_direct_score: float = 0.0,
     min_market_context_score: float = 40.0,
+    as_of_date: str | None = None,
 ) -> list[EvidenceMatch]:
     normalized_symbol = symbol.strip().upper()
     direct_matches: list[EvidenceMatch] = []
@@ -36,12 +45,16 @@ def select_evidence_for_symbol(
     for item in items:
         symbols = set(item.symbols)
         if normalized_symbol in symbols:
-            direct_matches.append(_build_match(normalized_symbol, item, relationship="direct"))
+            direct_matches.append(
+                _build_match(normalized_symbol, item, relationship="direct", as_of_date=as_of_date)
+            )
         elif item.source_type in MARKET_CONTEXT_SOURCE_TYPES and symbols.intersection(
             MARKET_CONTEXT_SYMBOLS
         ):
             market_context_matches.append(
-                _build_match(normalized_symbol, item, relationship="market_context")
+                _build_match(
+                    normalized_symbol, item, relationship="market_context", as_of_date=as_of_date
+                )
             )
 
     direct_matches = [
@@ -118,10 +131,16 @@ def _source_key(item: SourceItem) -> str:
     return f"id:{item.id}"
 
 
-def _build_match(symbol: str, item: SourceItem, *, relationship: str) -> EvidenceMatch:
+def _build_match(
+    symbol: str,
+    item: SourceItem,
+    *,
+    relationship: str,
+    as_of_date: str | None = None,
+) -> EvidenceMatch:
     relationship_score = 100.0 if relationship == "direct" else 35.0
     relevance_score = _relevance_score(symbol, item)
-    freshness_score = _freshness_score(item)
+    freshness_score = _freshness_score(item, as_of_date=as_of_date)
     quality_score = _quality_score(item)
     score = round(
         relationship_score + relevance_score + freshness_score + quality_score,
@@ -147,10 +166,20 @@ def _relevance_score(symbol: str, item: SourceItem) -> float:
     return score
 
 
-def _freshness_score(item: SourceItem) -> float:
-    if not item.published_at:
+def _freshness_score(item: SourceItem, *, as_of_date: str | None = None) -> float:
+    published = _parse_source_datetime(item.published_at)
+    if published is None:
         return 0.0
-    return min(5.0, max(0.0, _date_score(item.published_at)))
+    anchor = _parse_source_datetime(as_of_date) if as_of_date else None
+    if anchor is None:
+        anchor = datetime.now(UTC)
+    age_days = max(0.0, (anchor - published).total_seconds() / 86400.0)
+    half_life = (
+        _FAST_DECAY_HALF_LIFE_DAYS
+        if item.source_type in _FAST_DECAY_SOURCE_TYPES
+        else _SLOW_DECAY_HALF_LIFE_DAYS
+    )
+    return round(min(5.0, max(0.0, 5.0 * math.exp(-age_days * math.log(2) / half_life))), 3)
 
 
 def _quality_score(item: SourceItem) -> float:
@@ -180,24 +209,19 @@ def _quality_score(item: SourceItem) -> float:
     )
 
 
-def _date_score(value: str) -> float:
+def _parse_source_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         try:
             parsed = datetime.fromisoformat(f"{value}T00:00:00+00:00")
         except ValueError:
-            return 0.0
-    return parsed.timestamp() / 10_000_000_000
+            return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
 def _published_sort_key(item: SourceItem) -> float:
-    if not item.published_at:
-        return 0.0
-    try:
-        return datetime.fromisoformat(item.published_at.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        try:
-            return datetime.fromisoformat(f"{item.published_at}T00:00:00+00:00").timestamp()
-        except ValueError:
-            return 0.0
+    parsed = _parse_source_datetime(item.published_at)
+    return parsed.timestamp() if parsed is not None else 0.0

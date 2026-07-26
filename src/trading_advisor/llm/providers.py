@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from trading_advisor.net import RetryExhaustedError, RetryPolicy, call_with_retry
 from trading_advisor.settings import ProviderConfig, ProviderDefinition
 
 
@@ -14,6 +16,27 @@ class ProviderCallError(RuntimeError):
 
 
 GROQ_MAX_COMPLETION_TOKENS = 3000
+GEMINI_MAX_OUTPUT_TOKENS = 16384
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+_GEMINI_BLOCKING_FINISH_REASONS = frozenset(
+    {"MAX_TOKENS", "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "OTHER"}
+)
+_GEMINI_SUPPORTED_SCHEMA_KEYS = frozenset(
+    {
+        "type",
+        "format",
+        "description",
+        "nullable",
+        "enum",
+        "maxItems",
+        "minItems",
+        "maxLength",
+        "minLength",
+        "properties",
+        "required",
+        "items",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -70,6 +93,7 @@ def request_synthesis_text(
             prompt=prompt,
             model=model,
             timeout_seconds=timeout_seconds,
+            json_schema=json_schema,
         )
     if provider.name == "ollama":
         return _request_ollama(
@@ -136,9 +160,17 @@ def _request_gemini(
     prompt: str,
     model: str | None,
     timeout_seconds: int,
+    json_schema: dict[str, object] | None = None,
 ) -> str:
     api_key = _required_env(provider.definition.api_key_env)
     model_name = _required_model(model)
+    generation_config: dict[str, object] = {
+        "temperature": 0.1,
+        "maxOutputTokens": GEMINI_MAX_OUTPUT_TOKENS,
+    }
+    if json_schema is not None:
+        generation_config["responseMimeType"] = "application/json"
+        generation_config["responseSchema"] = gemini_response_schema(json_schema)
     body = {
         "contents": [
             {
@@ -147,19 +179,76 @@ def _request_gemini(
                 ]
             }
         ],
-        "generationConfig": {"temperature": 0.1},
+        "generationConfig": generation_config,
     }
     data = _post_json(
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model_name}:generateContent?key={api_key}",
+        f"{GEMINI_BASE_URL}/{model_name}:generateContent",
         body,
-        headers={},
+        # The API key rides in a header, not the URL, so it never leaks into
+        # request logs or (if this URL is ever used as a cache key elsewhere)
+        # a cache key.
+        headers={"x-goog-api-key": api_key},
         timeout_seconds=timeout_seconds,
     )
+    return _extract_gemini_text(data)
+
+
+def _extract_gemini_text(data: dict[str, object]) -> str:
+    prompt_feedback = data.get("promptFeedback")
+    if isinstance(prompt_feedback, dict) and prompt_feedback.get("blockReason"):
+        raise ProviderCallError(f"Gemini blocked the prompt: {prompt_feedback['blockReason']}")
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ProviderCallError("Gemini response did not include any candidates")
+    candidate = candidates[0]
+    if not isinstance(candidate, dict):
+        raise ProviderCallError("Gemini response candidate was malformed")
+    finish_reason = str(candidate.get("finishReason", ""))
+    if finish_reason in _GEMINI_BLOCKING_FINISH_REASONS:
+        raise ProviderCallError(f"Gemini generation stopped early: {finish_reason}")
     try:
-        return str(data["candidates"][0]["content"]["parts"][0]["text"])
+        return str(candidate["content"]["parts"][0]["text"])
     except (KeyError, IndexError, TypeError) as exc:
         raise ProviderCallError("Gemini response did not include text content") from exc
+
+
+def gemini_response_schema(
+    schema: object,
+    *,
+    defs: dict[str, object] | None = None,
+) -> object:
+    """Convert a strict JSON Schema (built for Groq's `json_schema` mode)
+
+    into Gemini's OpenAPI-3.0-subset `responseSchema`: resolves and inlines
+    `$ref`/`$defs` (Gemini's schema subset doesn't support them at all) and
+    drops `additionalProperties` and any other keyword Gemini doesn't
+    recognize, recursing into `properties`/`items`. If Gemini still rejects
+    the converted schema as too complex, callers should retry without
+    `json_schema` (schema-in-prompt only) and rely on the existing Python
+    validation layer -- this function does not attempt that fallback itself.
+    """
+    if isinstance(schema, dict) and isinstance(schema.get("$defs"), dict):
+        defs = schema["$defs"]
+    if not isinstance(schema, dict):
+        return schema
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and defs is not None:
+        resolved = defs.get(ref.rsplit("/", 1)[-1])
+        if resolved is not None:
+            return gemini_response_schema(resolved, defs=defs)
+    converted: dict[str, object] = {}
+    for key, value in schema.items():
+        if key not in _GEMINI_SUPPORTED_SCHEMA_KEYS:
+            continue
+        if key == "properties" and isinstance(value, dict):
+            converted[key] = {
+                name: gemini_response_schema(sub, defs=defs) for name, sub in value.items()
+            }
+        elif key == "items":
+            converted[key] = gemini_response_schema(value, defs=defs)
+        else:
+            converted[key] = value
+    return converted
 
 
 def _request_ollama(
@@ -196,22 +285,23 @@ def _post_json(
     headers: dict[str, str],
     timeout_seconds: int,
 ) -> dict[str, object]:
-    request = Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "trading-advisor/0.1",
-            **headers,
-        },
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=timeout_seconds) as response:
+    request_headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "trading-advisor/0.1",
+        **headers,
+    }
+    data = json.dumps(body).encode("utf-8")
+
+    def _do() -> dict[str, object]:
+        request = Request(url, data=data, headers=request_headers, method="POST")
+        with urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
             return json.loads(response.read().decode("utf-8"))
+
+    try:
+        return call_with_retry(_do, policy=RetryPolicy(), sleep=time.sleep)
     except HTTPError as exc:
         raise ProviderCallError(f"LLM provider request failed: {http_error_message(exc)}") from exc
-    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (URLError, TimeoutError, json.JSONDecodeError, RetryExhaustedError) as exc:
         raise ProviderCallError(f"LLM provider request failed: {exc}") from exc
 
 

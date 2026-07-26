@@ -3,6 +3,8 @@ import json
 import sys
 from pathlib import Path
 
+from trading_advisor.db import connect_database, initialize_database, insert_report
+
 ROOT = Path(__file__).resolve().parents[1]
 
 check_rss_feeds = importlib.util.spec_from_file_location(
@@ -171,3 +173,60 @@ feeds:
 
     assert "- broken: failed network failure" in summary
     assert "- working: ok matched_items=1" in summary
+
+
+def test_send_report_email_passes_previous_payload_to_delivery(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    json_path = tmp_path / "daily.json"
+    html_path = tmp_path / "daily.html"
+    watchlist_path = tmp_path / "watchlist.yml"
+    db_path = tmp_path / "app.db"
+    json_path.write_text(json.dumps({"report_type": "daily", "report_date": "2026-07-10"}))
+    html_path.write_text("<html><body>Daily</body></html>")
+    watchlist_path.write_text("tickers:\n  - MSFT\n")
+    previous = {"report_type": "daily", "report_date": "2026-07-09", "tickers": []}
+    with connect_database(db_path) as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        insert_report(
+            conn,
+            report_type="daily",
+            report_date="2026-07-09",
+            generated_at="2026-07-09T21:00:00+00:00",
+            provider_json="{}",
+            content_md="",
+            content_html="",
+            json_payload=json.dumps(previous),
+        )
+
+    captured: dict[str, object] = {}
+
+    def fake_deliver(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(send_report_email_module, "deliver_generated_report", fake_deliver)
+    monkeypatch.setattr(send_report_email_module, "load_env_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "send_report_email.py",
+            "--report-type",
+            "daily",
+            "--json-path",
+            str(json_path),
+            "--html-path",
+            str(html_path),
+            "--watchlist-path",
+            str(watchlist_path),
+            "--db-path",
+            str(db_path),
+        ],
+    )
+
+    send_report_email_module.main()
+
+    assert captured["previous_payload"] == previous
+    assert capsys.readouterr().out.strip() == "Email sent."

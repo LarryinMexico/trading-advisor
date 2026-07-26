@@ -4,7 +4,7 @@ import argparse
 import webbrowser
 from pathlib import Path
 
-from trading_advisor.delivery.service import deliver_generated_report
+from trading_advisor.delivery.service import deliver_generated_report, load_previous_report_payload
 from trading_advisor.pipelines.weekly_report import run_weekly_report
 from trading_advisor.settings import load_watchlist
 
@@ -45,6 +45,11 @@ def main() -> None:
             json_path=Path(result.json_path),
             html_path=Path(result.html_path),
             expected_watchlist=load_watchlist(args.watchlist_path).tickers,
+            previous_payload=load_previous_report_payload(
+                args.db_path,
+                report_type="weekly",
+                json_path=Path(result.json_path),
+            ),
         )
         print("Email sent.")
     if args.open_html:

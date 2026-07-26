@@ -1,12 +1,31 @@
 live_api_enabled: false
-default_llm_provider: groq
+default_llm_provider: gemini
 providers:
+  # Primary: Gemini free tier gives enough context to analyze the full
+  # watchlist instead of Groq's single-focus-ticker squeeze (see
+  # llm/investment_synthesis.py and llm/budget.py). requests_per_minute and
+  # tokens_per_minute_budget are free-tier limits as last verified in 2026-07
+  # for gemini-3.5-flash; Google changes both the limits AND which model
+  # names are even callable without notice (gemini-2.5-flash/-flash-lite were
+  # retired for new API keys shortly after this project started using them --
+  # run `scripts/check_llm_models.py --provider gemini` if requests start
+  # 404ing, then re-verify limits at
+  # https://ai.google.dev/gemini-api/docs/rate-limits and adjust here. These
+  # limits are shared by both models tried under this provider (primary
+  # gemini-3.5-flash, fallback gemini-3.1-flash-lite -- see
+  # llm/investment_synthesis.py's model fallback chain): flash-lite's real
+  # limits are looser, so using flash's more conservative numbers for both
+  # is a safe under-estimate, not a violation.
+  gemini:
+    api_key_env: GEMINI_API_KEY
+    max_requests_per_run: 0
+    requests_per_minute: 10
+    tokens_per_minute_budget: 250000
+  # Final fallback if Gemini is unavailable entirely: the original tight
+  # single-request, single-focus-ticker path.
   groq:
     api_key_env: GROQ_API_KEY
     base_url: https://api.groq.com/openai/v1
-    max_requests_per_run: 0
-  gemini:
-    api_key_env: GEMINI_API_KEY
     max_requests_per_run: 0
   ollama:
     base_url_env: OLLAMA_BASE_URL

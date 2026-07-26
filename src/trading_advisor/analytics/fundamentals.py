@@ -44,6 +44,10 @@ INSTANT_TAGS = {
         "us-gaap": ("LongTermDebt", "LongTermDebtAndFinanceLeaseObligationsCurrent"),
         "ifrs-full": ("Borrowings", "CurrentBorrowings"),
     },
+    "total_assets": {
+        "us-gaap": ("Assets",),
+        "ifrs-full": ("Assets",),
+    },
 }
 
 
@@ -123,6 +127,19 @@ def build_fundamental_snapshot(
             taxonomy=taxonomy,
             source_item_id=source_item_id,
         )
+    total_assets_values = _latest_instant_values(
+        taxonomy_facts,
+        INSTANT_TAGS["total_assets"][taxonomy],
+        period_end=period_end,
+    )
+    total_assets = total_assets_values[0]["value"] if total_assets_values else None
+    metrics["total_assets"] = total_assets
+    if total_assets_values:
+        provenance["total_assets"] = _instant_provenance(
+            total_assets_values,
+            taxonomy=taxonomy,
+            source_item_id=source_item_id,
+        )
     ocf = metrics.get("operating_cash_flow_ttm")
     capex = metrics.get("capex_ttm")
     metrics["free_cash_flow_ttm"] = (
@@ -134,6 +151,11 @@ def build_fundamental_snapshot(
     net_income = metrics.get("net_income_ttm")
     metrics["gross_margin_pct"] = _ratio(gross_profit, revenue, percent=True)
     metrics["operating_margin_pct"] = _ratio(operating_income, revenue, percent=True)
+    # Novy-Marx gross-profitability (GP/assets); ROA is a fallback quality
+    # proxy when gross profit isn't reported (e.g. financials, some ETFs).
+    metrics["gross_profit_to_assets_pct"] = _ratio(gross_profit, total_assets, percent=True)
+    metrics["roa_pct"] = _ratio(net_income, total_assets, percent=True)
+    metrics["net_cash_to_assets_pct"] = _ratio(metrics.get("net_cash"), total_assets, percent=True)
     if market_cap_millions is not None and market_cap_millions > 0:
         market_cap = market_cap_millions * 1_000_000
         metrics["market_cap"] = market_cap

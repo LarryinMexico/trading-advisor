@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 from trading_advisor.models import SourceItem
+from trading_advisor.net import RetryExhaustedError, RetryPolicy, http_get_json
 
 FRED_URL = "https://api.stlouisfed.org/fred/series/observations"
 
@@ -80,11 +81,14 @@ def request_fred_observations(
             "limit": str(limit),
         }
     )
-    request = Request(f"{FRED_URL}?{query}", headers={"Accept": "application/json"})
     try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
+        payload = http_get_json(
+            f"{FRED_URL}?{query}",
+            headers={"Accept": "application/json"},
+            timeout=timeout,
+            policy=RetryPolicy(),
+        )
+    except (URLError, TimeoutError, json.JSONDecodeError, RetryExhaustedError) as exc:
         raise FredError("FRED request failed") from exc
     if not isinstance(payload, dict):
         raise FredError("FRED response must be an object")

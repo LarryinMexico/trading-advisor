@@ -5,10 +5,11 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 from trading_advisor.models import MarketBar
+from trading_advisor.net import RetryExhaustedError, RetryPolicy, http_get_json
 
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
 
@@ -126,14 +127,14 @@ def _request_batch(
             "adjust": "all",
         }
     )
-    request = Request(
-        f"{TWELVE_DATA_URL}?{query}",
-        headers={"Authorization": f"apikey {api_key}", "Accept": "application/json"},
-    )
     try:
-        with urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
+        payload = http_get_json(
+            f"{TWELVE_DATA_URL}?{query}",
+            headers={"Authorization": f"apikey {api_key}", "Accept": "application/json"},
+            timeout=timeout,
+            policy=RetryPolicy(),
+        )
+    except (URLError, TimeoutError, json.JSONDecodeError, RetryExhaustedError) as exc:
         raise TwelveDataError("Twelve Data request failed") from exc
     if not isinstance(payload, dict):
         raise TwelveDataError("Twelve Data response must be an object")

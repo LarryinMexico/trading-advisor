@@ -25,7 +25,7 @@ from trading_advisor.reports.evidence_first import build_evidence_first_payload
 from trading_advisor.reports.render_html import render_html
 from trading_advisor.reports.render_json import render_json
 from trading_advisor.reports.render_markdown import render_markdown
-from trading_advisor.reports.status import synthesis_status_line
+from trading_advisor.reports.status import repair_count_warning, synthesis_status_line
 from trading_advisor.reports.weekly import add_weekly_comparison
 from trading_advisor.settings import (
     load_env_file,
@@ -136,6 +136,9 @@ def run_weekly_report(
                 provider_name=llm_provider,
                 model=llm_model,
             )
+        warning = repair_count_warning(payload)
+        if warning:
+            payload["warnings"] = [*payload.get("warnings", []), warning]
         synthesis_status = synthesis_status_line(payload)
         json_text = render_json(payload)
         markdown = render_markdown(payload)

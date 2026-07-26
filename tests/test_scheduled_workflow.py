@@ -70,6 +70,22 @@ def test_scheduled_workflow_restores_and_uploads_state_before_email() -> None:
     assert "cancel-in-progress: ${{ github.event_name == 'push' }}" in text
 
 
+def test_scheduled_workflow_uploads_a_long_retention_compressed_db_snapshot() -> None:
+    text = WORKFLOW_PATH.read_text()
+
+    assert "name: Create compressed DB snapshot" in text
+    assert "gzip -c data/app.db > data/app.db.gz" in text
+    assert "name: Upload compressed DB snapshot (long-retention backstop)" in text
+    assert "trading-advisor-db-snapshot" in text
+    assert "retention-days: 90" in text
+    assert text.index("name: Upload SQLite state") < text.index(
+        "name: Create compressed DB snapshot"
+    )
+    assert text.index("name: Create compressed DB snapshot") < text.index(
+        "name: Upload compressed DB snapshot (long-retention backstop)"
+    )
+
+
 def test_scheduled_workflow_restores_and_passes_quant_calibration_manifest() -> None:
     text = WORKFLOW_PATH.read_text()
 
@@ -83,11 +99,32 @@ def test_scheduled_workflow_restores_and_passes_quant_calibration_manifest() -> 
     )
 
 
+def test_scheduled_workflow_refreshes_calibration_manifest_on_the_weekly_run_only() -> None:
+    text = WORKFLOW_PATH.read_text()
+
+    assert "name: Refresh weekly quant calibration manifest" in text
+    assert "scripts/calibrate_quant_scores.py" in text
+    assert "--fetch-live" in text
+    assert "--model-version deterministic-quant-v1" in text
+    assert (
+        "if: ${{ always() && github.event_name != 'push' && "
+        "steps.report.outputs.report_type == 'weekly' }}"
+    ) in text
+    assert "continue-on-error: true" in text
+    assert text.index("name: Restore quant calibration manifest") < text.index(
+        "name: Refresh weekly quant calibration manifest"
+    )
+    assert text.index("name: Refresh weekly quant calibration manifest") < text.index(
+        "name: Generate report"
+    )
+
+
 def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     text = WORKFLOW_PATH.read_text()
 
     for secret_name in [
         "GROQ_API_KEY",
+        "GEMINI_API_KEY",
         "SEC_USER_AGENT",
         "TWELVE_DATA_API_KEY",
         "FINNHUB_API_KEY",
@@ -104,11 +141,13 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     assert 'MAX_FRED_REQUESTS_PER_RUN: "15"' in text
     assert 'MAX_SEC_REQUESTS_PER_RUN: "40"' in text
     assert "github.event_name == 'push'" in text
+    # Push review stays pinned to Groq's small model; scheduled/manual runs default to Gemini.
     assert "openai/gpt-oss-20b" in text
-    assert "openai/gpt-oss-120b" in text
+    assert "gemini-3.5-flash" in text
     assert '--llm-model "${LLM_MODEL_REPORT}"' in text
     assert "--require-live-synthesis" in text
     assert '--expected-llm-model "${LLM_MODEL_REPORT}"' in text
+    assert "provider_args=(--llm-provider groq)" in text
 
 
 def test_scheduled_workflow_runs_daily_and_weekly_commands() -> None:

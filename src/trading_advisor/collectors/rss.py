@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html import unescape
 from pathlib import Path
-from urllib.request import Request, urlopen
 
 from trading_advisor.models import SourceItem
+from trading_advisor.net import RetryPolicy, cached_fetch, http_get_text
+
+RSS_CACHE_TTL_SECONDS = 30 * 60
+
+
+class RssError(ValueError):
+    """Raised when an RSS/Atom feed cannot be parsed.
+
+    Subclasses ValueError (not the SyntaxError that ET.ParseError otherwise
+    raises) so it is caught by the same `except (OSError, TimeoutError,
+    ValueError)` guards callers already use around feed collection.
+    """
 
 
 def parse_rss_xml(
@@ -20,7 +32,10 @@ def parse_rss_xml(
     category: str = "news",
     fetched_at: str | None = None,
 ) -> list[SourceItem]:
-    root = ET.fromstring(xml_text)
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise RssError(f"RSS feed {feed_name!r} contains malformed XML: {exc}") from exc
     items: list[SourceItem] = []
     elements = root.findall("./channel/item")
     is_atom = root.tag.endswith("feed")
@@ -67,12 +82,29 @@ def collect_rss_url_items(
     feed_name: str | None = None,
     category: str = "news",
     timeout: float = 10.0,
+    conn: sqlite3.Connection | None = None,
+    cache_ttl_seconds: int = RSS_CACHE_TTL_SECONDS,
 ) -> list[SourceItem]:
-    request = Request(url, headers={"User-Agent": "trading-advisor/0.1 local research"})
-    with urlopen(request, timeout=timeout) as response:
-        xml_text = response.read().decode("utf-8")
+    resolved_feed_name = feed_name or _feed_name_from_url(url)
+
+    def _fetch() -> bytes:
+        return http_get_text(
+            url,
+            headers={"User-Agent": "trading-advisor/0.1 local research"},
+            timeout=timeout,
+            policy=RetryPolicy(),
+        ).encode("utf-8")
+
+    result = cached_fetch(
+        conn,
+        provider=f"rss:{resolved_feed_name}",
+        cache_key=f"rss:{resolved_feed_name}:{url}",
+        fetch=_fetch,
+        ttl_seconds=cache_ttl_seconds,
+    )
+    xml_text = result.body.decode("utf-8")
     return parse_rss_xml(
-        feed_name=feed_name or _feed_name_from_url(url),
+        feed_name=resolved_feed_name,
         xml_text=xml_text,
         watchlist=watchlist,
         aliases_by_symbol=aliases_by_symbol,

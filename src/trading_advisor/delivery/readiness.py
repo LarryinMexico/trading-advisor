@@ -114,8 +114,9 @@ def _validate_synthesis(
         if allow_deterministic_fallback and _is_controlled_synthesis_fallback(payload, synthesis):
             return False
         raise ReportReadinessError("Synthesis fallback report cannot be emailed")
-    if provider.get("name") != "groq" or provider.get("live_api_enabled") is not True:
-        raise ReportReadinessError("Synthesis must come from a live Groq provider")
+    live_provider = provider.get("live_api_enabled") is True
+    if provider.get("name") not in {"gemini", "groq"} or not live_provider:
+        raise ReportReadinessError("Synthesis must come from a live Gemini or Groq provider")
     model = provider.get("model")
     if not isinstance(model, str) or not model.strip():
         raise ReportReadinessError("Synthesis model is missing")
@@ -386,13 +387,6 @@ def _validate_llm_claim_eligibility(payload: dict[str, object]) -> None:
         validate_investment_evidence(
             synthesis,
             evidence_index=build_evidence_index(payload),
-            quant_stances={
-                str(row.get("symbol", "")).upper(): str(
-                    row.get("quant_stance", row.get("stance", "watch"))
-                )
-                for row in payload.get("tickers", [])
-                if isinstance(row, dict)
-            },
         )
     except (AssertionError, KeyError, TypeError, ValueError) as exc:
         raise ReportReadinessError("LLM claim source is not eligible") from exc

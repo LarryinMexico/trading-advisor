@@ -1,11 +1,21 @@
 from datetime import date
 from pathlib import Path
 
+from trading_advisor.analytics import factors
+from trading_advisor.analytics.scoring import STRATEGIC_WEIGHTS, TACTICAL_WEIGHTS
 from trading_advisor.models import FundamentalSnapshot, MarketBar, SourceItem
 from trading_advisor.reports.evidence_first import build_evidence_first_payload
 from trading_advisor.settings import load_market_universe_config, load_symbol_config
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _expected_coverage(snapshot: factors.FactorSnapshot, weights: dict[str, float]) -> float:
+    # Mirrors analytics/scoring.py::_coverage: only factors with non-zero
+    # weight in the active profile count toward the denominator.
+    names = [name for name in factors.FACTOR_NAMES if weights.get(name, 0.0) > 0]
+    covered = sum(1 for name in names if snapshot.standardized.get(name) is not None)
+    return round(covered / len(names), 2)
 
 
 def test_evidence_first_report_contains_market_regime_and_quant_fields() -> None:
@@ -46,11 +56,17 @@ def test_evidence_first_report_contains_market_regime_and_quant_fields() -> None
     nvda = next(row for row in payload["tickers"] if row["symbol"] == "NVDA")
     assert payload["market_overview"]["regime"] in {"risk-on", "neutral", "risk-off"}
     assert nvda["quant_stance"] == nvda["stance"]
-    assert nvda["score"] >= 25
+    expected_snapshot = factors.compute_factor_snapshot(
+        bars["NVDA"], bars["SPY"], as_of="2026-07-01"
+    )
+    assert nvda["score"] == factors.composite_score(
+        expected_snapshot.standardized, weights=TACTICAL_WEIGHTS
+    )
+    assert nvda["coverage"] == _expected_coverage(expected_snapshot, TACTICAL_WEIGHTS)
     assert nvda["market_metrics"]["return_20d"] > 0
     assert nvda["trigger_condition"]
     assert nvda["invalidation_condition"]
-    assert payload["source_catalog"][0]["id"] == "news-nvda-demand"
+    assert "news-nvda-demand" in {source["id"] for source in payload["source_catalog"]}
     assert "fixture" not in {source["provider"] for source in payload["source_catalog"]}
     assert nvda["quality_components"]["confirmed_event_coverage"] == 1.0
 
@@ -88,8 +104,14 @@ def test_news_without_confirmed_direction_does_not_inflate_event_coverage() -> N
     )
 
     row = payload["tickers"][0]
-    assert row["coverage"] == 0.8
-    assert row["score_dimensions"]["events"] == 0.0
+    expected_snapshot = factors.compute_factor_snapshot(
+        bars["NVDA"], bars["SPY"], as_of="2026-07-01"
+    )
+    assert row["coverage"] == _expected_coverage(expected_snapshot, TACTICAL_WEIGHTS)
+    # No earnings-surprise data is wired into live collection yet (see
+    # collectors/finnhub.py::parse_earnings_surprises), so this factor stays
+    # None honestly rather than being inflated by unconfirmed news.
+    assert row["score_dimensions"]["earnings_surprise_pead"] is None
     assert row["quality_components"]["confirmed_event_coverage"] == 0.0
 
 
@@ -139,9 +161,14 @@ def test_weekly_evidence_report_uses_strategic_score() -> None:
 
     row = payload["tickers"][0]
     assert row["horizon"] == "long-term"
-    assert row["quant_stance"] == "buy"
     assert row["tactical_stance"] in {"buy", "hold", "sell", "watch"}
-    assert "growth" in row["strategic_score_dimensions"]
+    expected_snapshot = factors.compute_factor_snapshot(
+        bars["NVDA"], bars["SPY"], fundamentals=fundamental.metrics, as_of="2026-07-01"
+    )
+    assert row["score"] == factors.composite_score(
+        expected_snapshot.standardized, weights=STRATEGIC_WEIGHTS
+    )
+    assert row["strategic_score_dimensions"]["fcf_yield_cont"] is not None
 
 
 def test_stale_fundamentals_do_not_increase_coverage_or_strategic_score() -> None:
@@ -186,11 +213,16 @@ def test_stale_fundamentals_do_not_increase_coverage_or_strategic_score() -> Non
     )
 
     row = payload["tickers"][0]
-    assert row["coverage"] == 0.8
+    expected_snapshot = factors.compute_factor_snapshot(
+        bars["NVDA"], bars["SPY"], fundamentals=None, as_of="2026-07-03"
+    )
+    assert row["coverage"] == _expected_coverage(expected_snapshot, STRATEGIC_WEIGHTS)
     assert row["fundamental_is_stale"] is True
     assert "sec-nvda-old" not in row["source_ids"]
     assert any(source["id"] == "sec-nvda-old" for source in payload["source_catalog"])
-    assert row["strategic_score_dimensions"]["growth"] == 0.0
+    # A stale snapshot must never leak into the fundamental factors.
+    assert row["strategic_score_dimensions"]["quality_gpa"] is None
+    assert row["strategic_score_dimensions"]["fcf_yield_cont"] is None
 
 
 def test_old_fundamentals_are_revalidated_even_if_persisted_flag_is_fresh() -> None:
@@ -229,10 +261,13 @@ def test_old_fundamentals_are_revalidated_even_if_persisted_flag_is_fresh() -> N
     )
 
     row = payload["tickers"][0]
-    assert row["coverage"] == 0.8
+    expected_snapshot = factors.compute_factor_snapshot(
+        bars["NVDA"], bars["SPY"], fundamentals=None, as_of="2026-07-03"
+    )
+    assert row["coverage"] == _expected_coverage(expected_snapshot, STRATEGIC_WEIGHTS)
     assert row["fundamental_status"] == "stale"
     assert row["fundamental_is_stale"] is True
-    assert row["strategic_score_dimensions"]["growth"] == 0.0
+    assert row["strategic_score_dimensions"]["quality_gpa"] is None
 
 
 def test_failed_calibration_downgrades_stance_but_keeps_factor_score() -> None:
@@ -256,10 +291,26 @@ def test_failed_calibration_downgrades_stance_but_keeps_factor_score() -> None:
     )
 
     row = payload["tickers"][0]
-    assert row["score"] >= 25
-    assert row["tactical_stance"] == "buy"
+    expected_snapshot = factors.compute_factor_snapshot(
+        bars["NVDA"], bars["SPY"], as_of="2026-07-03"
+    )
+    expected_score = factors.composite_score(
+        expected_snapshot.standardized, weights=TACTICAL_WEIGHTS
+    )
+    assert row["score"] == expected_score
+    # A failed calibration must force the reported (quant_stance/stance) to
+    # watch, but must NOT hide the underlying tactical read -- that's what
+    # tactical_stance/signal_label are for.
+    tactical_stance = (
+        "buy" if expected_score >= 25 else "sell" if expected_score <= -25 else "watch"
+    )
+    assert row["tactical_stance"] == tactical_stance
     assert row["quant_stance"] == "watch"
-    assert row["signal_label"] == "strong"
+    assert row["stance"] == "watch"
+    expected_label = (
+        "strong" if expected_score >= 25 else "weak" if expected_score <= -25 else "neutral"
+    )
+    assert row["signal_label"] == expected_label
     assert payload["quant_calibration_status"] == "failed"
     assert payload["calibration"]["status"] == "failed"
 
@@ -382,15 +433,20 @@ def test_source_catalog_preserves_subject_and_future_event_eligibility() -> None
     assert catalog["event-nvda-earnings"]["event_date"] == "2026-07-08"
 
 
-def _bars(symbol: str, *, step: float) -> list[MarketBar]:
+def _bars(
+    symbol: str, *, step: float, days: int = 320, end: date = date(2026, 7, 1)
+) -> list[MarketBar]:
+    # analytics/factors.py factors need deep history (mom_12_1 alone needs
+    # 273 bars) to warm up at all, so these wiring tests need far more
+    # history than the old bucketed scorer ever required.
     bars = []
-    start = date(2026, 4, 1)
-    for index in range(65):
+    start = end.toordinal() - days + 1
+    for index in range(days):
         close = 100 + index * step
         bars.append(
             MarketBar(
                 symbol=symbol,
-                date=date.fromordinal(start.toordinal() + index).isoformat(),
+                date=date.fromordinal(start + index).isoformat(),
                 open=close - 1,
                 high=close + 1,
                 low=close - 1,

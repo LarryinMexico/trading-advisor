@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from trading_advisor.db import connect_database, initialize_database, insert_report
 from trading_advisor.delivery.email import (
     EmailConfigError,
     EmailDeliveryError,
@@ -15,7 +16,9 @@ from trading_advisor.delivery.email import (
     send_report_email,
 )
 from trading_advisor.delivery.readiness import ReportReadinessError
-from trading_advisor.delivery.service import deliver_generated_report
+from trading_advisor.delivery.service import deliver_generated_report, load_previous_report_payload
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_build_daily_email_uses_chinese_subject_and_has_no_attachments() -> None:
@@ -314,3 +317,70 @@ def _settings() -> EmailSettings:
         recipient="recipient@example.com",
         sender="sender@example.com",
     )
+
+
+def test_load_previous_report_payload_returns_none_when_db_missing(tmp_path: Path) -> None:
+    json_path = tmp_path / "daily.json"
+    json_path.write_text(json.dumps({"report_type": "daily", "report_date": "2026-07-10"}))
+
+    result = load_previous_report_payload(
+        tmp_path / "missing.db",
+        report_type="daily",
+        json_path=json_path,
+    )
+
+    assert result is None
+
+
+def test_load_previous_report_payload_returns_none_for_first_report(tmp_path: Path) -> None:
+    json_path = tmp_path / "daily.json"
+    json_path.write_text(json.dumps({"report_type": "daily", "report_date": "2026-07-10"}))
+    db_path = tmp_path / "app.db"
+    with connect_database(db_path) as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+
+    result = load_previous_report_payload(
+        db_path,
+        report_type="daily",
+        json_path=json_path,
+    )
+
+    assert result is None
+
+
+def test_load_previous_report_payload_returns_prior_same_type_report(tmp_path: Path) -> None:
+    json_path = tmp_path / "daily.json"
+    json_path.write_text(json.dumps({"report_type": "daily", "report_date": "2026-07-10"}))
+    db_path = tmp_path / "app.db"
+    previous = {"report_type": "daily", "report_date": "2026-07-09", "tickers": []}
+    with connect_database(db_path) as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        insert_report(
+            conn,
+            report_type="daily",
+            report_date="2026-07-09",
+            generated_at="2026-07-09T21:00:00+00:00",
+            provider_json="{}",
+            content_md="",
+            content_html="",
+            json_payload=json.dumps(previous),
+        )
+        # A same-day weekly report must not be picked up for a daily diff.
+        insert_report(
+            conn,
+            report_type="weekly",
+            report_date="2026-07-09",
+            generated_at="2026-07-09T21:00:00+00:00",
+            provider_json="{}",
+            content_md="",
+            content_html="",
+            json_payload=json.dumps({"report_type": "weekly", "report_date": "2026-07-09"}),
+        )
+
+    result = load_previous_report_payload(
+        db_path,
+        report_type="daily",
+        json_path=json_path,
+    )
+
+    assert result == previous

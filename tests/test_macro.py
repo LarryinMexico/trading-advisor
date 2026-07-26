@@ -69,7 +69,7 @@ def test_bls_request_uses_download_endpoint_and_contact_user_agent(monkeypatch) 
         return Response()
 
     monkeypatch.setenv("SEC_USER_AGENT", "trading-advisor/0.1 contact@example.com")
-    monkeypatch.setattr("trading_advisor.collectors.bls.urlopen", fake_urlopen)
+    monkeypatch.setattr("trading_advisor.net.retry.urlopen", fake_urlopen)
 
     text = request_bls_calendar(timeout=12)
 

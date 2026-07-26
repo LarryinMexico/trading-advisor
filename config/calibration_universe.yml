@@ -1,0 +1,142 @@
+# Calibration-only symbol universe (~100 large-cap US equities, S&P 100-style).
+#
+# This file exists to fix a statistics problem, not a coverage problem:
+# config/watchlist.yml is 16 hand-picked, highly correlated growth names,
+# which is far too small a cross-section to validate factor performance
+# (cross-sectional z-scores/ranks over n=16 are dominated by 1-2 outliers).
+#
+# Scope: used ONLY by scripts/backfill_history.py (historical bar backfill)
+# and the walk-forward calibration harness (analytics/calibration.py) to get
+# enough breadth for statistically meaningful factor validation. It must
+# never be used for live daily/weekly collection or reporting -- the report
+# always covers exactly the watchlist.
+#
+# Single-share-class, high-liquidity tickers only (no dotted/dashed share
+# classes like BRK.B) to keep Stooq/Twelve Data symbol lookups unambiguous.
+# This is a point-in-time illustrative large-cap list, not a licensed index
+# membership feed; refresh periodically rather than treating it as exact
+# S&P 100 membership.
+tickers:
+  # Technology
+  - AAPL
+  - MSFT
+  - GOOGL
+  - AMZN
+  - NVDA
+  - META
+  - TSLA
+  - AVGO
+  - ORCL
+  - CRM
+  - ADBE
+  - CSCO
+  - ACN
+  - IBM
+  - INTC
+  - TXN
+  - QCOM
+  - AMD
+  - INTU
+  - NOW
+  - AMAT
+  - MU
+  - ADI
+  - LRCX
+  # Healthcare
+  - UNH
+  - JNJ
+  - LLY
+  - ABBV
+  - MRK
+  - PFE
+  - TMO
+  - ABT
+  - DHR
+  - BMY
+  - AMGN
+  - MDT
+  - GILD
+  - CVS
+  - ISRG
+  - VRTX
+  - REGN
+  - CI
+  - ELV
+  - HUM
+  # Financials
+  - JPM
+  - BAC
+  - WFC
+  - GS
+  - MS
+  - C
+  - SCHW
+  - BLK
+  - AXP
+  - SPGI
+  - CB
+  - PGR
+  - MMC
+  - ICE
+  - CME
+  - USB
+  - PNC
+  - TFC
+  - COF
+  - BK
+  # Consumer
+  - WMT
+  - HD
+  - PG
+  - KO
+  - PEP
+  - COST
+  - MCD
+  - NKE
+  - SBUX
+  - TGT
+  - LOW
+  - DIS
+  - CMCSA
+  - NFLX
+  - BKNG
+  - TJX
+  - EL
+  - CL
+  # Industrials
+  - BA
+  - CAT
+  - HON
+  - UPS
+  - RTX
+  - LMT
+  - GE
+  - DE
+  - UNP
+  - MMM
+  - ADP
+  - ETN
+  - ITW
+  - EMR
+  - NOC
+  - GD
+  # Energy
+  - XOM
+  - CVX
+  - COP
+  - SLB
+  - EOG
+  # Utilities
+  - NEE
+  - DUK
+  - SO
+  # Communication services
+  - T
+  - VZ
+  - TMUS
+  # Materials
+  - LIN
+  - SHW
+  # Real estate
+  - AMT
+  - EQIX

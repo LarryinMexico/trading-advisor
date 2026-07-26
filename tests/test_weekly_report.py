@@ -128,8 +128,14 @@ def test_weekly_report_compares_previous_weekly_payload(tmp_path: Path) -> None:
     payload = json.loads(result.json_path.read_text())
     msft = next(row for row in payload["tickers"] if row["symbol"] == "MSFT")
 
+    # No market bars are available in this DB-only fixture, so the degraded
+    # fallback payload applies. Even though the source text ("demand remained
+    # firm") reads as positive, there is no deterministic quant score behind
+    # it, so the stance must stay watch rather than being inferred from text.
     assert msft["previous_stance"] == "watch"
-    assert msft["stance_change"] == "upgraded"
+    assert msft["stance"] == "watch"
+    assert msft["stance_change"] == "unchanged"
+    assert msft["degraded_reason"]
 
 
 def test_empty_database_still_generates_weekly_report_with_warning(tmp_path: Path) -> None:

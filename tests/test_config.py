@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from trading_advisor.settings import (
+    load_calibration_universe_config,
     load_env_file,
     load_market_universe_config,
     load_provider_config,
@@ -41,7 +42,7 @@ def test_config_loaders_keep_live_api_disabled_by_default() -> None:
     watchlist = load_watchlist(ROOT / "config/watchlist.yml")
 
     assert providers.live_api_enabled is False
-    assert providers.default_llm_provider == "groq"
+    assert providers.default_llm_provider == "gemini"
     assert providers.providers["groq"].max_requests_per_run == 0
     assert report.output_dir == "output"
     assert watchlist.tickers
@@ -78,6 +79,21 @@ def test_rss_feed_config_contains_vetted_opt_in_sources() -> None:
         "cnbc-markets",
     ]
     assert all(feed.enabled for feed in feeds.feeds)
+
+
+def test_calibration_universe_config_is_a_large_deduplicated_symbol_set() -> None:
+    watchlist = load_watchlist(ROOT / "config/watchlist.yml")
+    universe = load_calibration_universe_config(ROOT / "config/calibration_universe.yml")
+
+    assert len(universe.tickers) >= 80
+    assert len(universe.tickers) == len(set(universe.tickers))
+    assert all(ticker == ticker.upper() for ticker in universe.tickers)
+    # Calibration-only breadth is meant to dwarf the small, hand-picked
+    # report watchlist -- that's the entire point of this separate universe.
+    assert len(universe.tickers) > len(watchlist.tickers) * 5
+    # No dotted/dashed share classes (e.g. BRK.B) that would break Stooq/
+    # Twelve Data symbol lookups.
+    assert not any("." in ticker or "-" in ticker for ticker in universe.tickers)
 
 
 def test_market_universe_config_separates_core_and_sector_proxies() -> None:

@@ -40,6 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
       TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
       FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
@@ -50,7 +51,12 @@ jobs:
       MAX_FINNHUB_REQUESTS_PER_RUN: "50"
       MAX_FRED_REQUESTS_PER_RUN: "15"
       MAX_SEC_REQUESTS_PER_RUN: "40"
-      LLM_MODEL_REPORT: ${{ github.event_name == 'push' && 'openai/gpt-oss-20b' || 'openai/gpt-oss-120b' }}
+      # Push review deliberately stays pinned to Groq (see docs/prompt-contracts.md's model
+      # policy): it validates content quality from one specific, cheap model before allowing an
+      # automatic email, not full-watchlist coverage. Scheduled/manual runs use Gemini, the
+      # configured default_llm_provider in config/providers.yml, so LLM_MODEL_REPORT must name a
+      # Gemini model there.
+      LLM_MODEL_REPORT: ${{ github.event_name == 'push' && 'openai/gpt-oss-20b' || 'gemini-3.5-flash' }}
       TZ: Asia/Taipei
 
     steps:
@@ -187,6 +193,24 @@ jobs:
             echo "No quant calibration manifest artifact found; calibration remains unvalidated."
           fi
 
+      - name: Refresh weekly quant calibration manifest
+        # Only the weekly run refreshes the v1 manifest that live reports consume
+        # (scripts/calibrate_quant_scores.py --model-version deterministic-quant-v1, the
+        # script's default output). This is what makes the Phase 3 stale-manifest
+        # fail-closed self-heal instead of degrading to watch-only forever: without this
+        # step nothing ever re-runs the walk-forward evaluation, so the restored manifest
+        # only ever gets older. A failure here must not block report generation or
+        # delivery -- the pipeline already fails closed to watch-only on a stale/missing
+        # manifest, so a skipped refresh is safe, just less fresh.
+        if: ${{ always() && github.event_name != 'push' && steps.report.outputs.report_type == 'weekly' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          uv run python scripts/calibrate_quant_scores.py \
+            --database data/app.db \
+            --fetch-live \
+            --model-version deterministic-quant-v1
+
       - name: Generate report
         shell: bash
         run: |
@@ -197,19 +221,25 @@ jobs:
           if [[ -f data/artifacts/quant-calibration-latest.json ]]; then
             calibration_args=(--calibration-manifest data/artifacts/quant-calibration-latest.json)
           fi
+          # Push review is pinned to Groq (see the LLM_MODEL_REPORT comment above); scheduled and
+          # manual runs omit --llm-provider so it defaults to config/providers.yml's Gemini.
+          provider_args=()
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            provider_args=(--llm-provider groq)
+          fi
           if [[ "${report_type}" == "daily" ]]; then
             uv run python scripts/run_daily.py \
               --report-date "${report_date}" \
               --use-live-data \
               --use-llm \
-              --llm-provider groq \
+              "${provider_args[@]}" \
               --llm-model "${LLM_MODEL_REPORT}" \
               "${calibration_args[@]}"
           else
             uv run python scripts/run_weekly.py \
               --report-date "${report_date}" \
               --use-llm \
-              --llm-provider groq \
+              "${provider_args[@]}" \
               --llm-model "${LLM_MODEL_REPORT}" \
               "${calibration_args[@]}"
           fi
@@ -240,6 +270,20 @@ jobs:
           path: data/app.db
           if-no-files-found: error
           retention-days: 30
+
+      - name: Create compressed DB snapshot
+        if: ${{ always() && github.event_name != 'push' && hashFiles('data/app.db') != '' }}
+        shell: bash
+        run: gzip -c data/app.db > data/app.db.gz
+
+      - name: Upload compressed DB snapshot (long-retention backstop)
+        if: ${{ always() && github.event_name != 'push' && hashFiles('data/app.db.gz') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: trading-advisor-db-snapshot
+          path: data/app.db.gz
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload quant calibration manifest
         if: ${{ always() && github.event_name != 'push' && hashFiles('data/artifacts/quant-calibration-latest.json') != '' }}

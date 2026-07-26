@@ -6,9 +6,9 @@ from decimal import Decimal, InvalidOperation
 from io import StringIO
 from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
-from trading_advisor.models import SourceItem
+from trading_advisor.models import MarketBar, SourceItem
+from trading_advisor.net import RetryPolicy, http_get_text
 
 STOOQ_DAILY_BASE_URL = "https://stooq.com/q/d/l/"
 
@@ -73,6 +73,48 @@ def parse_stooq_daily_csv(
     )
 
 
+def parse_stooq_daily_history(
+    symbol: str,
+    csv_text: str,
+    *,
+    fetched_at: str | None = None,
+    provider: str = "stooq-backfill",
+) -> list[MarketBar]:
+    """Parse every usable daily bar in a Stooq CSV (calibration backfill).
+
+    Unlike `parse_stooq_daily_csv`, which only looks at the latest two rows
+    to build a single live SourceItem, this keeps the full history the Stooq
+    endpoint already returns. Rows with a missing/`N/D` OHLC value are
+    dropped (a bar with no price is unusable); a missing/`N/D` volume is
+    tolerated and recorded as 0 rather than dropping the whole bar, since
+    volume-less rows are common in older Stooq history and the close price
+    is still usable for return-based factors.
+    """
+    normalized_symbol = symbol.strip().upper()
+    fetched = fetched_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    bars: list[MarketBar] = []
+    for row in csv.DictReader(StringIO(csv_text)):
+        if not _has_valid_ohlc(row):
+            continue
+        try:
+            bars.append(
+                MarketBar(
+                    symbol=normalized_symbol,
+                    date=str(row["Date"]),
+                    open=float(_decimal(row["Open"])),
+                    high=float(_decimal(row["High"])),
+                    low=float(_decimal(row["Low"])),
+                    close=float(_decimal(row["Close"])),
+                    volume=_volume(row.get("Volume")),
+                    provider=provider,
+                    fetched_at=fetched,
+                )
+            )
+        except ValueError:
+            continue
+    return sorted(bars, key=lambda bar: bar.date)
+
+
 def load_stooq_csv_dir_items(
     watchlist: list[str],
     csv_dir: Path,
@@ -89,13 +131,28 @@ def load_stooq_csv_dir_items(
 
 
 def collect_stooq_daily_item(symbol: str, *, timeout: float = 10.0) -> SourceItem:
-    request = Request(
+    csv_text = http_get_text(
         build_stooq_daily_url(symbol),
         headers={"User-Agent": "trading-advisor/0.1 local research"},
+        timeout=timeout,
+        policy=RetryPolicy(),
     )
-    with urlopen(request, timeout=timeout) as response:
-        csv_text = response.read().decode("utf-8")
     return parse_stooq_daily_csv(symbol, csv_text)
+
+
+def collect_stooq_daily_history(
+    symbol: str,
+    *,
+    timeout: float = 30.0,
+    provider: str = "stooq-backfill",
+) -> list[MarketBar]:
+    csv_text = http_get_text(
+        build_stooq_daily_url(symbol),
+        headers={"User-Agent": "trading-advisor/0.1 local research"},
+        timeout=timeout,
+        policy=RetryPolicy(),
+    )
+    return parse_stooq_daily_history(symbol, csv_text, provider=provider)
 
 
 def _find_stooq_csv_path(symbol: str, csv_dir: Path) -> Path | None:
@@ -110,6 +167,20 @@ def _find_stooq_csv_path(symbol: str, csv_dir: Path) -> Path | None:
 def _is_price_row(row: dict[str, str]) -> bool:
     required = ["Date", "Open", "High", "Low", "Close", "Volume"]
     return all(row.get(field) and row[field] != "N/D" for field in required)
+
+
+def _has_valid_ohlc(row: dict[str, str]) -> bool:
+    required = ["Date", "Open", "High", "Low", "Close"]
+    return all(row.get(field) and row[field] != "N/D" for field in required)
+
+
+def _volume(value: str | None) -> int:
+    if not value or value == "N/D":
+        return 0
+    try:
+        return int(_decimal(value))
+    except ValueError:
+        return 0
 
 
 def _decimal(value: str) -> Decimal:

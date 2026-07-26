@@ -2,14 +2,23 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
+from trading_advisor.llm.budget import plan_batches, sleep_between_batches
 from trading_advisor.llm.guardrails import assert_no_prohibited_content
-from trading_advisor.llm.providers import ProviderCallError, request_synthesis_text, select_provider
+from trading_advisor.llm.providers import (
+    ProviderCallError,
+    SelectedProvider,
+    request_synthesis_text,
+    select_provider,
+)
 from trading_advisor.settings import ProviderConfig
 
-STANCE_ENUM = ["buy", "hold", "sell", "watch"]
+QUALITATIVE_VIEW_ENUM = ["constructive", "neutral", "cautious"]
+STATUS_ENUM = ["supported", "insufficient_evidence"]
 SOURCE_ID = {"type": "string", "maxLength": 160}
 SOURCE_ID_REF = {"$ref": "#/$defs/source_id"}
 SOURCE_IDS = {
@@ -25,12 +34,21 @@ EVIDENCE_REFS = {
 }
 SOURCE_IDS_REF = {"$ref": "#/$defs/source_ids"}
 EVIDENCE_REFS_REF = {"$ref": "#/$defs/evidence_refs"}
-ROLE_VIEW_REF = {"$ref": "#/$defs/role_view"}
+PER_TICKER_ITEM_REF = {"$ref": "#/$defs/per_ticker_item"}
 NARRATIVE_MAX_LENGTH = 120
 SHORT_TEXT_MAX_LENGTH = 80
 NARRATIVE = {"type": "string", "maxLength": NARRATIVE_MAX_LENGTH}
 SHORT_TEXT = {"type": "string", "maxLength": SHORT_TEXT_MAX_LENGTH}
-ANALYST_ROLES = ["technical", "fundamental", "news_event"]
+PER_TICKER_MAX_ITEMS = 20
+# Groq's free tier is too tight for full-watchlist evidence; the fallback
+# path keeps the original single-ticker squeeze rather than spreading a
+# small context budget across every symbol.
+GROQ_FOCUS_TICKER_LIMIT = 1
+# See the comment at the plan_batches() call site: Gemini's structured-output
+# schema validator rejects a per_ticker array sized for a large batch with a
+# bare 400, independent of token budget. 3 is a conservative value from
+# limited empirical testing, not a documented Gemini limit.
+GEMINI_BATCH_SIZE_TARGET = 3
 EVENT_CLAIM_TERMS = {
     "approval",
     "contract",
@@ -46,19 +64,42 @@ EVENT_CLAIM_TERMS = {
     "管理層異動",
 }
 
-ROLE_VIEW_SCHEMA: dict[str, object] = {
+PER_TICKER_ITEM_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
-        "role": {
-            "type": "string",
-            "enum": ["technical", "fundamental", "news_event", "bull", "bear"],
+        "symbol": {"type": "string", "maxLength": 12},
+        "status": {"type": "string", "enum": STATUS_ENUM},
+        "qualitative_view": {"type": "string", "enum": QUALITATIVE_VIEW_ENUM},
+        "thesis": NARRATIVE,
+        "bull_points": {"type": "array", "maxItems": 2, "items": SHORT_TEXT},
+        "bear_points": {"type": "array", "maxItems": 2, "items": SHORT_TEXT},
+        "catalysts": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "maxLength": 32},
+                    "title": SHORT_TEXT,
+                },
+                "required": ["date", "title"],
+                "additionalProperties": False,
+            },
         },
-        "status": {"type": "string", "enum": ["supported", "insufficient_evidence"]},
-        "view": SHORT_TEXT,
-        "risk_note": SHORT_TEXT,
+        "risk_flags": {"type": "array", "maxItems": 2, "items": SHORT_TEXT},
         "evidence_refs": EVIDENCE_REFS_REF,
     },
-    "required": ["role", "status", "view", "risk_note", "evidence_refs"],
+    "required": [
+        "symbol",
+        "status",
+        "qualitative_view",
+        "thesis",
+        "bull_points",
+        "bear_points",
+        "catalysts",
+        "risk_flags",
+        "evidence_refs",
+    ],
     "additionalProperties": False,
 }
 
@@ -68,7 +109,7 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
         "source_id": SOURCE_ID,
         "source_ids": SOURCE_IDS,
         "evidence_refs": EVIDENCE_REFS,
-        "role_view": ROLE_VIEW_SCHEMA,
+        "per_ticker_item": PER_TICKER_ITEM_SCHEMA,
     },
     "properties": {
         "market_view": {
@@ -126,46 +167,10 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
             "required": ["summary", "claim_type", "risk_level", "evidence_refs"],
             "additionalProperties": False,
         },
-        "focus_tickers": {
+        "per_ticker": {
             "type": "array",
-            "maxItems": 3,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "symbol": {"type": "string", "maxLength": 12},
-                    "ai_stance": {"type": "string", "enum": STANCE_ENUM},
-                    "analyst_views": {
-                        "type": "array",
-                        "maxItems": 3,
-                        "items": ROLE_VIEW_REF,
-                    },
-                    "bull_case": ROLE_VIEW_REF,
-                    "bear_case": ROLE_VIEW_REF,
-                    "risk_chair": {
-                        "type": "object",
-                        "properties": {
-                            "conclusion": SHORT_TEXT,
-                            "unresolved_unknown": SHORT_TEXT,
-                            "evidence_refs": EVIDENCE_REFS_REF,
-                        },
-                        "required": [
-                            "conclusion",
-                            "unresolved_unknown",
-                            "evidence_refs",
-                        ],
-                        "additionalProperties": False,
-                    },
-                },
-                "required": [
-                    "symbol",
-                    "ai_stance",
-                    "analyst_views",
-                    "bull_case",
-                    "bear_case",
-                    "risk_chair",
-                ],
-                "additionalProperties": False,
-            },
+            "maxItems": PER_TICKER_MAX_ITEMS,
+            "items": PER_TICKER_ITEM_REF,
         },
         "catalysts": {
             "type": "array",
@@ -213,7 +218,7 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
         "market_view",
         "market_drivers",
         "watchlist_view",
-        "focus_tickers",
+        "per_ticker",
         "catalysts",
         "risk_summary",
     ],
@@ -224,14 +229,15 @@ INVESTMENT_SYNTHESIS_SCHEMA: dict[str, object] = {
 def build_investment_schema(
     *,
     allow_confirmed: bool,
-    focus_symbols: list[str] | None = None,
+    ticker_symbols: list[str] | None = None,
     evidence_refs: list[str] | None = None,
     source_ids: list[str] | None = None,
     relax_model_constraints: bool = False,
 ) -> dict[str, object]:
     schema = deepcopy(INVESTMENT_SYNTHESIS_SCHEMA)
     properties = schema.get("properties")
-    if not isinstance(properties, dict):
+    defs = schema.get("$defs")
+    if not isinstance(properties, dict) or not isinstance(defs, dict):
         raise RuntimeError("investment synthesis schema properties are invalid")
     market_drivers = properties.get("market_drivers")
     if not isinstance(market_drivers, dict):
@@ -248,23 +254,30 @@ def build_investment_schema(
     causality["enum"] = (
         ["confirmed", "likely", "unknown"] if allow_confirmed else ["likely", "unknown"]
     )
+    if ticker_symbols:
+        per_ticker_schema = properties.get("per_ticker")
+        if not isinstance(per_ticker_schema, dict):
+            raise RuntimeError("investment synthesis per_ticker schema is invalid")
+        # Gemini's structured-output validator rejects responseSchema with
+        # per_ticker.maxItems left at the full PER_TICKER_MAX_ITEMS (20) as
+        # INVALID_ARGUMENT, even for a batch that only asks for one or two
+        # tickers (confirmed empirically: maxItems=20 on this item shape
+        # -> 400, maxItems=2 -> 200). Scoping this to the batch's actual
+        # symbol count keeps every real request well under whatever
+        # complexity limit that is, and is also just correct: a batch of N
+        # tickers should never itself be allowed to emit more than N items.
+        per_ticker_schema["maxItems"] = len(ticker_symbols)
     if relax_model_constraints:
         _relax_repairable_model_constraints(schema)
-    if focus_symbols and not relax_model_constraints:
-        _restrict_focus_schema(properties, symbols=focus_symbols)
+    if ticker_symbols and not relax_model_constraints:
+        _restrict_ticker_schema(defs, symbols=ticker_symbols)
     if evidence_refs and not relax_model_constraints:
-        defs = schema.get("$defs")
-        if not isinstance(defs, dict):
-            raise RuntimeError("investment synthesis schema definitions are invalid")
         definition = defs.get("evidence_refs")
         items = definition.get("items") if isinstance(definition, dict) else None
         if not isinstance(items, dict):
             raise RuntimeError("investment synthesis evidence definition is invalid")
         items["enum"] = evidence_refs
     if source_ids and not relax_model_constraints:
-        defs = schema.get("$defs")
-        if not isinstance(defs, dict):
-            raise RuntimeError("investment synthesis schema definitions are invalid")
         definition = defs.get("source_id")
         if not isinstance(definition, dict):
             raise RuntimeError("investment synthesis source definition is invalid")
@@ -287,7 +300,7 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
         raise RuntimeError("investment synthesis market view required schema is invalid")
     market_view_schema["required"] = [field for field in market_required if field != "regime"]
     market_driver = _schema_properties(_schema_items(properties["market_drivers"]))
-    for field in ("market_drivers", "focus_tickers", "catalysts", "risk_summary"):
+    for field in ("market_drivers", "catalysts", "risk_summary"):
         array_schema = properties.get(field)
         if not isinstance(array_schema, dict):
             raise RuntimeError(f"investment synthesis {field} schema is invalid")
@@ -297,16 +310,15 @@ def _relax_repairable_model_constraints(schema: dict[str, object]) -> None:
     watchlist_view = _schema_properties(properties["watchlist_view"])
     _relax_string_enum(watchlist_view["claim_type"], max_length=24)
     _relax_string_enum(watchlist_view["risk_level"], max_length=24)
-    focus_ticker = _schema_properties(_schema_items(properties["focus_tickers"]))
-    _relax_string_enum(focus_ticker["symbol"], max_length=12)
-    _relax_string_enum(focus_ticker["ai_stance"], max_length=12)
-    analyst_views = focus_ticker.get("analyst_views")
-    if not isinstance(analyst_views, dict):
-        raise RuntimeError("investment synthesis analyst views schema is invalid")
-    analyst_views["maxItems"] = 6
-    role_view = _schema_properties(defs["role_view"])
-    _relax_string_enum(role_view["role"], max_length=24)
-    _relax_string_enum(role_view["status"], max_length=24)
+    per_ticker_item = _schema_properties(defs["per_ticker_item"])
+    _relax_string_enum(per_ticker_item["symbol"], max_length=12)
+    _relax_string_enum(per_ticker_item["status"], max_length=24)
+    _relax_string_enum(per_ticker_item["qualitative_view"], max_length=24)
+    for field in ("bull_points", "bear_points", "risk_flags"):
+        list_schema = per_ticker_item.get(field)
+        if not isinstance(list_schema, dict):
+            raise RuntimeError(f"investment synthesis per-ticker {field} schema is invalid")
+        list_schema["maxItems"] = 4
     catalyst = _schema_properties(_schema_items(properties["catalysts"]))
     _relax_string_enum(catalyst["claim_type"], max_length=24)
     risk = _schema_properties(_schema_items(properties["risk_summary"]))
@@ -351,27 +363,41 @@ def _relax_string_enum(schema: object, *, max_length: int) -> None:
     schema["maxLength"] = max_length
 
 
-def _restrict_focus_schema(
-    properties: dict[str, object],
+def _restrict_ticker_schema(
+    defs: dict[str, object],
     *,
     symbols: list[str],
 ) -> None:
-    array_schema = properties.get("focus_tickers")
-    items = array_schema.get("items") if isinstance(array_schema, dict) else None
-    item_properties = items.get("properties") if isinstance(items, dict) else None
+    per_ticker_item = defs.get("per_ticker_item")
+    item_properties = (
+        per_ticker_item.get("properties") if isinstance(per_ticker_item, dict) else None
+    )
     symbol_schema = item_properties.get("symbol") if isinstance(item_properties, dict) else None
     if not isinstance(symbol_schema, dict):
-        raise RuntimeError("investment synthesis focus_tickers properties are invalid")
+        raise RuntimeError("investment synthesis per_ticker properties are invalid")
     symbol_schema["enum"] = symbols
 
 
-def _investment_context(payload: dict[str, object]) -> dict[str, object]:
+def _investment_context(
+    payload: dict[str, object],
+    *,
+    ticker_symbols: list[str] | None = None,
+    source_limit: int | None = None,
+    text_limit: int = 50,
+) -> dict[str, object]:
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
-    sources = _select_prompt_sources(payload, tickers=tickers)
+    symbols = ticker_symbols if ticker_symbols is not None else _all_ticker_symbols(payload)
+    sources = _select_prompt_sources(
+        payload,
+        tickers=tickers,
+        ticker_symbols=symbols,
+        limit=source_limit,
+        text_limit=text_limit,
+    )
     return {
-        "focus_symbols": _prompt_focus_symbols(payload),
+        "ticker_symbols": symbols,
         "sources": sources,
-        "evidence_index": build_evidence_index(payload, sources=sources),
+        "evidence_index": build_evidence_index(payload, sources=sources, ticker_symbols=symbols),
     }
 
 
@@ -379,6 +405,7 @@ def build_evidence_index(
     payload: dict[str, object],
     *,
     sources: list[dict[str, object]] | None = None,
+    ticker_symbols: list[str] | None = None,
 ) -> dict[str, dict[str, object]]:
     catalog = [source for source in payload.get("source_catalog", []) if isinstance(source, dict)]
     source_by_id = {
@@ -445,7 +472,7 @@ def build_evidence_index(
                     observation_only=series != "VIXCLS" and not (has_growth and has_inflation),
                 )
 
-    focus = {"SPY", *_prompt_focus_symbols(payload)}
+    focus = {"SPY", *(ticker_symbols or [])}
     for row in payload.get("tickers", []):
         if not isinstance(row, dict):
             continue
@@ -475,7 +502,7 @@ def build_evidence_index(
                         comparator=comparator,
                         symbol=symbol,
                         source_ids=[market_source],
-                        roles=["technical", "bull", "bear", "risk_chair"],
+                        roles=["technical", "mixed", "risk_chair"],
                     )
         fundamental_source = next(
             (
@@ -498,7 +525,7 @@ def build_evidence_index(
                         comparator="prior-year period",
                         symbol=symbol,
                         source_ids=[fundamental_source],
-                        roles=["fundamental", "bull", "bear", "risk_chair"],
+                        roles=["fundamental", "mixed", "risk_chair"],
                     )
 
     structured_source_ids = {
@@ -525,12 +552,12 @@ def build_evidence_index(
         ):
             continue
         roles = {
-            "market": ["technical", "macro", "bull", "bear", "risk_chair"],
+            "market": ["technical", "macro", "mixed", "risk_chair"],
             "macro": ["macro", "risk_chair"],
-            "fundamentals": ["fundamental", "bull", "bear", "risk_chair"],
-            "news": ["news_event", "bull", "bear", "risk_chair"],
-            "event": ["news_event", "bull", "bear", "risk_chair"],
-            "filing": ["news_event", "bull", "bear", "risk_chair"],
+            "fundamentals": ["fundamental", "mixed", "risk_chair"],
+            "news": ["news_event", "mixed", "risk_chair"],
+            "event": ["news_event", "mixed", "risk_chair"],
+            "filing": ["news_event", "mixed", "risk_chair"],
         }.get(source_type, [])
         if source_type in {"news", "event", "filing"} and (
             catalog_source.get("subject_status") != "confirmed"
@@ -559,8 +586,8 @@ def build_investment_prompt(
 ) -> str:
     context = context or _investment_context(payload)
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
-    focus_symbols = context["focus_symbols"]
-    assert isinstance(focus_symbols, list)
+    ticker_symbols = context["ticker_symbols"]
+    assert isinstance(ticker_symbols, list)
     source_catalog = context["sources"]
     evidence_index = context["evidence_index"]
     assert isinstance(source_catalog, list) and isinstance(evidence_index, dict)
@@ -574,7 +601,11 @@ def build_investment_prompt(
                 str(source["id"]) for source in source_catalog if isinstance(source.get("id"), str)
             },
         ),
-        "tickers": [_compact_ticker(row) for row in tickers],
+        "tickers": [
+            _compact_ticker(row)
+            for row in tickers
+            if str(row.get("symbol", "")).upper() in ticker_symbols
+        ],
         "sources": source_catalog,
         "evidence": _prompt_evidence(evidence_index),
     }
@@ -587,14 +618,14 @@ def build_investment_prompt(
         )
     )
     return (
-        "Act as one concise US investment committee in this order: Macro Strategist, "
-        "Quant/Technical Analyst, Fundamental Analyst, News/Event Analyst, Bull Researcher, "
-        "Bear Researcher, Risk Chair. Return conclusions only, never chain-of-thought. "
+        "Act as one concise US equity research desk covering a full watchlist: Macro "
+        "Strategist for market_view, and one analyst producing a qualitative write-up per "
+        "ticker in per_ticker. Return conclusions only, never chain-of-thought. "
         "Use a growth-balanced risk preference and 以繁體中文輸出. "
         "Use only supplied evidence refs; invent no facts, numbers, events, "
         "or causality. "
         "Container types are mandatory: market_view={}, market_drivers=[], watchlist_view={}, "
-        "focus_tickers=[], catalysts=[], risk_summary=[]. watchlist_view is exactly one object, "
+        "per_ticker=[], catalysts=[], risk_summary=[]. watchlist_view is exactly one object, "
         "never an array. "
         "Label market causality; temporal proximity alone is not causality. "
         f"{causality_rule}"
@@ -607,33 +638,35 @@ def build_investment_prompt(
         "technical returns, trends, momentum, or relative-strength claims. "
         "News/Event requires subject_status=confirmed and observation_only=false. "
         "Valuation, dividend, and growth adjectives require numeric evidence with a comparator. "
-        "Quant stance is immutable; ai_stance is an independent second opinion. "
-        "Every ticker analyst, bull, bear, and chair view must cite evidence for the same symbol; "
-        "SPY or macro context alone never supports a ticker view. Python derives source_ids from "
-        "evidence_refs. Every AI claim, including watchlist_view and risk_summary, must use "
-        "evidence_refs and must never output source_ids. "
-        "Role-ref matrix: Technical only technical:{symbol}:*; Fundamental only "
-        "fundamental:{symbol}:*; News/Event only confirmed same-symbol source:* with obs absent; "
-        "Bull/Bear may combine same-symbol technical, fundamental, or confirmed news refs. "
-        "If a role has no eligible ref, it must abstain with insufficient_evidence. "
-        "analyst_views roles are technical/fundamental/news_event; bull_case.role=bull and "
-        "bear_case.role=bear. "
-        "For supported role views, do not restate numeric direction or comparisons in view; "
-        "cite evidence_refs and let Python render deterministic facts. Always include risk_note; "
-        "use it only for non-numeric uncertainty or caveats, otherwise return an empty string. "
+        "Quantitative stance and score are Python-owned and immutable; qualitative_view is an "
+        "independent second opinion and is never buy/sell. "
+        "Every per_ticker item must cite evidence for its own symbol; SPY or macro context alone "
+        "never supports a ticker write-up. Python derives source_ids from evidence_refs. Every "
+        "AI claim, including watchlist_view and risk_summary, must use evidence_refs and must "
+        "never output source_ids. "
+        f"per_ticker must include exactly one entry for every symbol in {ticker_symbols}, no "
+        "more and no fewer. If a symbol has no eligible evidence, set its status to "
+        "insufficient_evidence, qualitative_view to neutral, thesis to a short 證據不足 note, "
+        "and leave bull_points, bear_points, catalysts, risk_flags, and evidence_refs empty. "
+        "Otherwise set status to supported and cite at least one same-symbol evidence ref. "
+        "For supported items, do not restate numeric direction or comparisons in thesis or "
+        "points; cite evidence_refs and let Python render deterministic facts. "
+        "When evidence supports it, give 2 bull_points and 2 bear_points, not 1 -- each pair "
+        "must come from a distinct angle (e.g. one technical, one fundamental or news-driven), "
+        "never two rewordings of the same fact. Apply the same distinct-angle rule to "
+        "risk_flags. Only fall back to fewer items when the evidence genuinely does not "
+        "support a second distinct point. "
         "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
         "Ticker keys s/q/v/c mean symbol, quant stance, score, and signal quality. "
         "Evidence metric returns, margins, and yields are percentages. Relative strength means "
         "20-day return spread versus benchmark, never a ratio or below/above 1. For SPY use "
         "return_20d/trend wording, not relative-strength wording. "
-        "market_view、market_drivers、watchlist_view、focus_tickers、"
+        "market_view、market_drivers、watchlist_view、per_ticker、"
         "catalysts、risk_summary 六個頂層欄位都不得省略; empty arrays 沒有內容也必須輸出 []. "
         "Complete all six fields before adding detail. Summaries max 120 Chinese characters; "
-        "drivers, catalysts, and risks max 2 each; focus 只選 1 檔 with the strongest evidence. "
-        f"focus_tickers 只能使用 {focus_symbols}，"
-        "market_view requires at least one evidence ref. Analyst views max 45 "
-        "chars, bull/bear 60, risk chair 80. For insufficient evidence use "
-        "insufficient_evidence with empty refs; every supported view requires valid refs.\n\n"
+        "drivers, catalysts, and risks max 2 each; thesis max 120 chars, bull_points/bear_points/"
+        "risk_flags max 2 items of 80 chars each. "
+        "market_view requires at least one evidence ref.\n\n"
         + json.dumps(packet, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     )
 
@@ -662,6 +695,9 @@ def _prompt_evidence(
     return compact
 
 
+GROQ_FALLBACK_MODEL = "openai/gpt-oss-120b"
+
+
 def add_investment_synthesis_to_payload(
     payload: dict[str, object],
     *,
@@ -669,6 +705,7 @@ def add_investment_synthesis_to_payload(
     use_live_llm: bool,
     provider_name: str | None,
     model: str | None,
+    sleep: Callable[[float], object] = time.sleep,
 ) -> None:
     selected = select_provider(provider_config, provider_name)
     if not use_live_llm or not selected.can_call_live_api:
@@ -677,19 +714,168 @@ def add_investment_synthesis_to_payload(
         payload["investment_synthesis"] = fallback
         payload["synthesis"] = fallback
         return
-    source_catalog = [
-        source for source in payload.get("source_catalog", []) if isinstance(source, dict)
-    ]
-    context = _investment_context(payload)
+
+    synthesis, error = _attempt_synthesis(payload, selected=selected, model=model, sleep=sleep)
+    if synthesis is None and selected.name == "gemini":
+        # Gemini is the default; Groq is the documented final fallback if it's
+        # unavailable entirely (rate-limited, model retired, network down --
+        # exactly the class of failure this run just hit). Reusing `model`
+        # here would be wrong: it names a Gemini model, and sending that
+        # string to Groq's API would just be a different failure.
+        try:
+            groq_selected = select_provider(provider_config, "groq")
+        except ValueError:
+            groq_selected = None
+        if groq_selected is not None and groq_selected.can_call_live_api:
+            groq_synthesis, groq_error = _attempt_synthesis(
+                payload,
+                selected=groq_selected,
+                model=GROQ_FALLBACK_MODEL,
+                sleep=sleep,
+            )
+            if groq_synthesis is not None:
+                synthesis, error = groq_synthesis, None
+            else:
+                error = groq_error or error
+
+    if synthesis is None:
+        fallback = _provider_only_synthesis(
+            str(error) if error is not None else "investment synthesis request failed"
+        )
+        payload["investment_synthesis"] = fallback
+        payload["synthesis"] = fallback
+        return
+
+    payload["investment_synthesis"] = synthesis
+    payload["synthesis"] = synthesis
+
+
+def _attempt_synthesis(
+    payload: dict[str, object],
+    *,
+    selected: SelectedProvider,
+    model: str | None,
+    sleep: Callable[[float], object],
+) -> tuple[dict[str, object] | None, Exception | None]:
+    """Run the full batched synthesis flow against one already-selected provider.
+
+    Returns `(synthesis, None)` on success or `(None, error)` on failure;
+    never raises, so the caller can try a fallback provider afterward.
+    """
+    all_symbols = _all_ticker_symbols(payload)
+    tokens_per_minute_budget = selected.definition.tokens_per_minute_budget
+    if tokens_per_minute_budget > 0 and all_symbols:
+        batches = plan_batches(
+            all_symbols,
+            item_text=lambda symbol: _ticker_prompt_text(payload, symbol),
+            shared_text=_shared_prompt_text(payload),
+            tokens_per_minute_budget=tokens_per_minute_budget,
+            # plan_batches' own default (8) was empirically confirmed to make
+            # Gemini's structured-output validator reject the request with a
+            # bare 400 INVALID_ARGUMENT (maxItems=2 on the per_ticker array
+            # passed; maxItems=8 and maxItems=20 both failed) -- this is a
+            # complexity limit on the schema, not a token-budget problem, so
+            # plan_batches' token accounting can't catch it on its own.
+            # GEMINI_BATCH_SIZE_TARGET is a conservative guess from limited
+            # testing (ran out of free-tier quota mid-bisection); narrow it
+            # further, or re-verify it's still needed at all, if requests
+            # start 400ing again.
+            batch_size_target=GEMINI_BATCH_SIZE_TARGET,
+        )
+    else:
+        # Providers without a configured per-minute budget (Groq) keep the
+        # original tight single-request behavior: only the top-ranked
+        # tickers get real evidence; the rest fall back to
+        # insufficient-evidence placeholders via the repair layer.
+        batches = [_ranked_ticker_symbols(payload, all_symbols, limit=GROQ_FOCUS_TICKER_LIMIT)]
+    if not batches:
+        batches = [[]]
+
+    text_limit = 2000 if selected.name == "gemini" else 50
+    merged_per_ticker: dict[str, dict[str, object]] = {}
+    market_sections: dict[str, object] | None = None
+    error: Exception | None = None
+    requests_per_minute = selected.definition.requests_per_minute or 60
+    total_repair_count = 0
+    total_requests_used = 0
+    for batch_index, batch_symbols in enumerate(batches):
+        if batch_index > 0:
+            sleep_between_batches(batch_index, requests_per_minute=requests_per_minute, sleep=sleep)
+        try:
+            result = _request_synthesis_batch(
+                payload,
+                selected=selected,
+                model=model,
+                batch_symbols=batch_symbols,
+                text_limit=text_limit,
+            )
+        except (ProviderCallError, ValueError) as exc:
+            error = exc
+            break
+        if batch_index == 0:
+            market_sections = result
+        total_repair_count += int(result.get("repair_count") or 0)
+        total_requests_used += int(result.get("requests_used") or 0)
+        for item in result.get("per_ticker", []):
+            if isinstance(item, dict) and item.get("symbol"):
+                merged_per_ticker[str(item["symbol"]).upper()] = item
+
+    if market_sections is None:
+        return None, (error or ValueError("investment synthesis request failed"))
+
+    for symbol in all_symbols:
+        if symbol not in merged_per_ticker:
+            merged_per_ticker[symbol] = _insufficient_per_ticker_item(symbol)
+    synthesis = {
+        **market_sections,
+        "per_ticker": [merged_per_ticker[symbol] for symbol in all_symbols],
+        "repair_count": total_repair_count,
+        "requests_used": total_requests_used,
+    }
+    synthesis["provider"] = {
+        "name": selected.name,
+        "model": model or "configured-provider-default",
+        "live_api_enabled": True,
+        "fallback_reason": None,
+    }
+    return synthesis, None
+
+
+def _ticker_prompt_text(payload: dict[str, object], symbol: str) -> str:
+    context = _investment_context(payload, ticker_symbols=[symbol])
+    return build_investment_prompt(payload, context=context)
+
+
+def _shared_prompt_text(payload: dict[str, object]) -> str:
+    context = _investment_context(payload, ticker_symbols=[])
+    return build_investment_prompt(payload, context=context)
+
+
+def _request_synthesis_batch(
+    payload: dict[str, object],
+    *,
+    selected: SelectedProvider,
+    model: str | None,
+    batch_symbols: list[str],
+    text_limit: int,
+) -> dict[str, object]:
+    source_limit = max(6, 6 * len(batch_symbols)) if batch_symbols else 6
+    context = _investment_context(
+        payload,
+        ticker_symbols=batch_symbols,
+        source_limit=source_limit,
+        text_limit=text_limit,
+    )
     prompt_sources = context["sources"]
     evidence_index = context["evidence_index"]
     assert isinstance(prompt_sources, list) and isinstance(evidence_index, dict)
-    focus_symbols = context["focus_symbols"]
-    assert isinstance(focus_symbols, list)
     valid_source_ids = {
         str(source["id"]) for source in prompt_sources if isinstance(source.get("id"), str)
     }
-    valid_symbols = {str(symbol).upper() for symbol in focus_symbols}
+    valid_symbols = {symbol.upper() for symbol in batch_symbols}
+    source_catalog = [
+        source for source in payload.get("source_catalog", []) if isinstance(source, dict)
+    ]
     prompt_source_catalog = [
         source for source in source_catalog if str(source.get("id")) in valid_source_ids
     ]
@@ -709,58 +895,34 @@ def add_investment_synthesis_to_payload(
     prompt = build_investment_prompt(payload, context=context)
     schema = build_investment_schema(
         allow_confirmed=bool(confirmed_source_ids),
-        focus_symbols=focus_symbols,
+        ticker_symbols=batch_symbols,
         evidence_refs=list(evidence_index),
         source_ids=evidence_source_ids,
         relax_model_constraints=True,
     )
-    quant_stances = {
-        str(row.get("symbol", "")).upper(): str(row.get("quant_stance", row.get("stance", "watch")))
-        for row in payload.get("tickers", [])
-        if isinstance(row, dict)
-    }
-    synthesis: dict[str, object] | None = None
-    last_contract_error: ValueError | None = None
-    for _attempt in range(selected.definition.max_requests_per_run):
+    last_error: ValueError | None = None
+    for attempt in range(selected.definition.max_requests_per_run):
+        response = request_synthesis_text(
+            selected,
+            prompt=prompt,
+            model=model,
+            json_schema=schema,
+        )
         try:
-            response = request_synthesis_text(
-                selected,
-                prompt=prompt,
-                model=model,
-                json_schema=schema,
-            )
-            synthesis = parse_investment_synthesis(
+            result = parse_investment_synthesis(
                 response,
                 valid_source_ids=valid_source_ids,
                 valid_symbols=valid_symbols,
                 confirmed_source_ids=confirmed_source_ids,
                 source_catalog=prompt_source_catalog,
                 evidence_index=evidence_index,
-                quant_stances=quant_stances,
                 repair_invalid_analyst_views=True,
             )
-            break
-        except ProviderCallError as exc:
-            fallback = _provider_only_synthesis(str(exc))
-            payload["investment_synthesis"] = fallback
-            payload["synthesis"] = fallback
-            return
+            result["requests_used"] = attempt + 1
+            return result
         except ValueError as exc:
-            last_contract_error = exc
-    if synthesis is None:
-        exc = last_contract_error or ValueError("investment synthesis request budget exhausted")
-        fallback = _provider_only_synthesis(str(exc))
-        payload["investment_synthesis"] = fallback
-        payload["synthesis"] = fallback
-        return
-    synthesis["provider"] = {
-        "name": selected.name,
-        "model": model or "configured-provider-default",
-        "live_api_enabled": True,
-        "fallback_reason": None,
-    }
-    payload["investment_synthesis"] = synthesis
-    payload["synthesis"] = synthesis
+            last_error = exc
+    raise last_error or ValueError("investment synthesis request budget exhausted")
 
 
 def parse_investment_synthesis(
@@ -771,7 +933,6 @@ def parse_investment_synthesis(
     confirmed_source_ids: set[str] | None = None,
     source_catalog: list[dict[str, object]] | None = None,
     evidence_index: dict[str, dict[str, object]] | None = None,
-    quant_stances: dict[str, str] | None = None,
     repair_invalid_analyst_views: bool = False,
 ) -> dict[str, Any]:
     payload = json.loads(_strip_fence(text))
@@ -786,6 +947,7 @@ def parse_investment_synthesis(
     _derive_source_ids(payload, evidence_index=evidence_index or {})
     _attach_deterministic_facts(payload, evidence_index=evidence_index or {})
     if repair_invalid_analyst_views:
+        before_repair = _repair_snapshot(payload)
         _repair_invalid_model_sections(
             payload,
             source_catalog=source_catalog,
@@ -793,8 +955,7 @@ def parse_investment_synthesis(
             confirmed_source_ids=confirmed_source_ids or set(),
             valid_symbols=valid_symbols,
         )
-    _enforce_focus_support_floor(payload, evidence_index=evidence_index or {})
-    _derive_risk_chair_fields(payload, quant_stances=quant_stances or {})
+        payload["repair_count"] = _count_repairs(before_repair, payload)
     assert_no_prohibited_content(json.dumps(payload, ensure_ascii=False))
     _validate_narrative(
         payload["market_view"],
@@ -803,10 +964,10 @@ def parse_investment_synthesis(
     _validate_items(payload["market_drivers"], narrative_fields=("claim",), max_items=2)
     _validate_narrative(payload["watchlist_view"], fields=("summary",))
     _validate_items(
-        payload["focus_tickers"],
+        payload["per_ticker"],
         narrative_fields=(),
         valid_symbols=valid_symbols,
-        max_items=3,
+        max_items=PER_TICKER_MAX_ITEMS,
     )
     _validate_items(payload["catalysts"], narrative_fields=("title",), max_items=2)
     _validate_items(payload["risk_summary"], narrative_fields=("risk",), max_items=2)
@@ -817,12 +978,64 @@ def parse_investment_synthesis(
         confirmed_source_ids=confirmed_source_ids or set(),
     )
     validate_investment_claims(payload, source_catalog=source_catalog)
-    validate_investment_evidence(
-        payload,
-        evidence_index=evidence_index or {},
-        quant_stances=quant_stances,
-    )
+    validate_investment_evidence(payload, evidence_index=evidence_index or {})
     return deepcopy(payload)
+
+
+def _repair_snapshot(payload: dict[str, Any]) -> dict[str, object]:
+    """Capture just enough of the raw model response to count repairs after the fact.
+
+    A diff against the post-repair payload is cheaper and less invasive than
+    threading a counter through every individual `_repair_*`/`_drop_invalid_*`
+    function, and produces the same signal: how much of this response did
+    Python have to override rather than trust.
+    """
+    market_view = payload.get("market_view")
+    per_ticker = payload.get("per_ticker")
+    return {
+        "market_drivers": len(payload.get("market_drivers") or []),
+        "catalysts": len(payload.get("catalysts") or []),
+        "risk_summary": len(payload.get("risk_summary") or []),
+        "per_ticker_supported": {
+            str(item.get("symbol", "")).upper()
+            for item in (per_ticker if isinstance(per_ticker, list) else [])
+            if isinstance(item, dict) and item.get("status") == "supported"
+        },
+        "market_view_text": (
+            {
+                field: market_view.get(field)
+                for field in ("macro_view", "technical_view", "risk_chair_view")
+            }
+            if isinstance(market_view, dict)
+            else {}
+        ),
+    }
+
+
+def _count_repairs(before: dict[str, object], payload: dict[str, Any]) -> int:
+    count = 0
+    for field in ("market_drivers", "catalysts", "risk_summary"):
+        before_len = before[field]
+        assert isinstance(before_len, int)
+        after_len = len(payload.get(field) or [])
+        count += max(0, before_len - after_len)
+    per_ticker = payload.get("per_ticker")
+    after_supported = {
+        str(item.get("symbol", "")).upper()
+        for item in (per_ticker if isinstance(per_ticker, list) else [])
+        if isinstance(item, dict) and item.get("status") == "supported"
+    }
+    before_supported = before["per_ticker_supported"]
+    assert isinstance(before_supported, set)
+    count += len(before_supported - after_supported)
+    market_view = payload.get("market_view")
+    market_view_text = market_view if isinstance(market_view, dict) else {}
+    before_text = before["market_view_text"]
+    assert isinstance(before_text, dict)
+    for field, original in before_text.items():
+        if market_view_text.get(field) != original:
+            count += 1
+    return count
 
 
 def _repair_invalid_model_sections(
@@ -841,52 +1054,12 @@ def _repair_invalid_model_sections(
     _repair_schema_scalar_values(payload)
     _repair_market_view_semantics(payload, evidence_index=evidence_index)
     _repair_watchlist_view(payload, sources=sources)
-    focus = payload.get("focus_tickers")
-    if not isinstance(focus, list):
-        payload["focus_tickers"] = []
-        focus = []
-    repaired_focus = []
-    for item in focus:
-        if not isinstance(item, dict):
-            continue
-        symbol = str(item.get("symbol", "")).upper()
-        if symbol not in valid_symbols:
-            continue
-        item["symbol"] = symbol
-        if item.get("ai_stance") not in STANCE_ENUM:
-            item["ai_stance"] = "watch"
-        item["analyst_views"] = _repair_analyst_views(
-            item.get("analyst_views"),
-            symbol=symbol,
-            sources=sources,
-            evidence_index=evidence_index,
-        )
-        for field, role in (("bull_case", "bull"), ("bear_case", "bear")):
-            view = item.get(field)
-            if not isinstance(view, dict):
-                item[field] = _insufficient_role_view(role)
-                continue
-            _repair_role_view(
-                view,
-                expected_role=role,
-                symbol=symbol,
-                sources=sources,
-                evidence_index=evidence_index,
-                claim_type="mixed",
-            )
-        if not _risk_chair_is_valid(
-            item.get("risk_chair"),
-            symbol=symbol,
-            sources=sources,
-            evidence_index=evidence_index,
-        ):
-            replacement = _replacement_risk_chair(symbol=symbol, evidence_index=evidence_index)
-            if replacement is None:
-                continue
-            item["risk_chair"] = replacement
-            item["ai_stance"] = "watch"
-        repaired_focus.append(item)
-    payload["focus_tickers"] = repaired_focus[:3]
+    _repair_per_ticker_items(
+        payload,
+        valid_symbols=valid_symbols,
+        sources=sources,
+        evidence_index=evidence_index,
+    )
     _repair_market_drivers(
         payload,
         sources=sources,
@@ -927,9 +1100,6 @@ def _strip_model_supplied_derived_fields(value: object) -> None:
         if "evidence_refs" in value:
             value.pop("source_ids", None)
             value.pop("deterministic_facts", None)
-        if "conclusion" in value and "unresolved_unknown" in value:
-            value.pop("ai_stance", None)
-            value.pop("quant_alignment", None)
         for child in value.values():
             _strip_model_supplied_derived_fields(child)
     elif isinstance(value, list):
@@ -1030,145 +1200,113 @@ def _repair_watchlist_view(
             view["risk_level"] = "medium"
 
 
-def _repair_analyst_views(
-    views: object,
+def _repair_per_ticker_items(
+    payload: dict[str, Any],
     *,
-    symbol: str,
+    valid_symbols: set[str],
     sources: dict[str, dict[str, object]],
     evidence_index: dict[str, dict[str, object]],
-) -> list[dict[str, object]]:
-    if not isinstance(views, list):
-        return []
-    repaired = []
-    seen_roles: set[str] = set()
-    for view in views:
-        if not isinstance(view, dict):
-            continue
-        role = _normalize_role(view.get("role"))
-        if role not in ANALYST_ROLES or role in seen_roles:
-            continue
-        view["role"] = role
-        _repair_role_view(
-            view,
-            expected_role=role,
-            symbol=symbol,
-            sources=sources,
-            evidence_index=evidence_index,
-            claim_type=role,
-        )
-        repaired.append(view)
-        seen_roles.add(role)
-    return repaired[:3]
-
-
-def _repair_role_view(
-    view: dict[str, object],
-    *,
-    expected_role: str,
-    symbol: str,
-    sources: dict[str, dict[str, object]],
-    evidence_index: dict[str, dict[str, object]],
-    claim_type: str,
 ) -> None:
-    if view.get("status") not in {"supported", "insufficient_evidence"}:
-        _mark_role_insufficient(view, expected_role=expected_role)
-        return
+    raw_items = payload.get("per_ticker")
+    by_symbol: dict[str, dict[str, object]] = {}
+    for item in raw_items if isinstance(raw_items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol", "")).upper()
+        if symbol not in valid_symbols or symbol in by_symbol:
+            continue
+        item["symbol"] = symbol
+        _repair_per_ticker_item(item, symbol=symbol, sources=sources, evidence_index=evidence_index)
+        by_symbol[symbol] = item
+    for symbol in valid_symbols:
+        if symbol not in by_symbol:
+            by_symbol[symbol] = _insufficient_per_ticker_item(symbol)
+    payload["per_ticker"] = [by_symbol[symbol] for symbol in sorted(by_symbol)]
+
+
+def _repair_per_ticker_item(
+    item: dict[str, object],
+    *,
+    symbol: str,
+    sources: dict[str, dict[str, object]],
+    evidence_index: dict[str, dict[str, object]],
+) -> None:
+    if item.get("qualitative_view") not in set(QUALITATIVE_VIEW_ENUM):
+        item["qualitative_view"] = "neutral"
+    if item.get("status") not in set(STATUS_ENUM):
+        item["status"] = "supported" if item.get("evidence_refs") else "insufficient_evidence"
     try:
-        _validate_role_view(
-            view,
-            expected_role=expected_role,
-            symbol=symbol,
-            evidence_index=evidence_index,
-        )
-        if view.get("status") != "supported":
-            return
+        _validate_narrative(item, fields=("thesis",))
+        _validate_narrative_list(item.get("bull_points"), max_items=2)
+        _validate_narrative_list(item.get("bear_points"), max_items=2)
+        _validate_narrative_list(item.get("risk_flags"), max_items=2)
+        _validate_per_ticker_catalysts(item.get("catalysts"))
+        if item.get("status") != "supported":
+            raise ValueError("per-ticker item declares insufficient evidence")
+        if not _view_has_same_symbol_evidence(item, symbol=symbol, evidence_index=evidence_index):
+            raise ValueError("per-ticker item lacks same-symbol evidence")
+        if _cites_only_observation_only_evidence(item, evidence_index=evidence_index):
+            raise ValueError("observation-only evidence cannot support a directional view")
         if sources:
             _validate_claim_entry(
-                {**view, "claim_type": claim_type},
+                {**item, "claim_type": "mixed"},
                 sources=sources,
-                allowed={claim_type},
+                allowed={"mixed"},
                 symbols={symbol},
             )
-        if _unsupported_metric_language_reason(view, evidence_index=evidence_index):
+        if _unsupported_metric_language_reason(
+            {
+                "status": "supported",
+                "view": item.get("thesis", ""),
+                "evidence_refs": item.get("evidence_refs", []),
+            },
+            evidence_index=evidence_index,
+        ):
             raise ValueError("unsupported metric language")
     except (AssertionError, KeyError, TypeError, ValueError):
-        _mark_role_insufficient(view, expected_role=expected_role)
+        _mark_per_ticker_insufficient(item, symbol=symbol)
 
 
-def _risk_chair_is_valid(
-    chair: object,
+def _cites_only_observation_only_evidence(
+    item: dict[str, object],
     *,
-    symbol: str,
-    sources: dict[str, dict[str, object]],
     evidence_index: dict[str, dict[str, object]],
 ) -> bool:
-    if not isinstance(chair, dict):
+    refs = item.get("evidence_refs")
+    if not isinstance(refs, list) or not refs:
         return False
-    try:
-        _validate_narrative(chair, fields=("conclusion",))
-        unresolved = chair.get("unresolved_unknown")
-        if not isinstance(unresolved, str):
-            raise ValueError("risk chair unresolved unknown is invalid")
-        if unresolved.strip():
-            _validate_narrative(chair, fields=("unresolved_unknown",))
-        _validate_role_evidence(
-            chair,
-            role="risk_chair",
-            symbol=symbol,
-            evidence_index=evidence_index,
-        )
-        if sources:
-            _validate_claim_entry(
-                {"claim_type": "risk_chair", "source_ids": chair.get("source_ids")},
-                sources=sources,
-                allowed={"risk_chair"},
-                symbols={symbol},
-            )
-    except (AssertionError, KeyError, TypeError, ValueError):
-        return False
-    return True
+    return all(evidence_index.get(str(ref), {}).get("observation_only") is True for ref in refs)
 
 
-def _replacement_risk_chair(
-    *,
-    symbol: str,
-    evidence_index: dict[str, dict[str, object]],
-) -> dict[str, object] | None:
-    ref = next(
-        (
-            evidence_ref
-            for evidence_ref, evidence in evidence_index.items()
-            if str(evidence.get("symbol", "")).upper() == symbol
-            and "risk_chair" in evidence.get("roles", [])
-        ),
-        None,
-    )
-    if ref is None:
-        return None
-    source_ids = [
-        str(source_id)
-        for source_id in evidence_index[ref].get("source_ids", [])
-        if isinstance(source_id, str)
-    ]
-    return {
-        "conclusion": "同標的證據有限，AI 暫以觀察處理。",
-        "unresolved_unknown": "仍需更多獨立證據確認。",
-        "evidence_refs": [ref],
-        "source_ids": source_ids,
-    }
+def _validate_per_ticker_catalysts(value: object) -> None:
+    if not isinstance(value, list) or len(value) > 2:
+        raise ValueError("investment synthesis per-ticker catalysts is invalid")
+    for catalyst in value:
+        if not isinstance(catalyst, dict):
+            raise ValueError("investment synthesis per-ticker catalyst must be an object")
+        if not isinstance(catalyst.get("date"), str) or not catalyst["date"].strip():
+            raise ValueError("investment synthesis per-ticker catalyst date is invalid")
+        _validate_narrative(catalyst, fields=("title",))
 
 
-def _normalize_role(value: object) -> str:
-    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
-    return {
-        "news": "news_event",
-        "event": "news_event",
-        "news_analyst": "news_event",
-        "event_analyst": "news_event",
-        "technical_analysis": "technical",
-        "technicals": "technical",
-        "fundamentals": "fundamental",
-    }.get(normalized, normalized)
+def _mark_per_ticker_insufficient(item: dict[str, object], *, symbol: str) -> None:
+    item["symbol"] = symbol
+    item["status"] = "insufficient_evidence"
+    item["qualitative_view"] = "neutral"
+    item["thesis"] = "同標的證據不足，暫不形成質化判斷。"
+    item["bull_points"] = []
+    item["bear_points"] = []
+    item["catalysts"] = []
+    item["risk_flags"] = []
+    item["evidence_refs"] = []
+    item["source_ids"] = []
+    item.pop("deterministic_facts", None)
+
+
+def _insufficient_per_ticker_item(symbol: str) -> dict[str, object]:
+    item: dict[str, object] = {}
+    _mark_per_ticker_insufficient(item, symbol=symbol)
+    return item
 
 
 def _normalize_driver_claim_type(value: object) -> str | None:
@@ -1197,27 +1335,6 @@ def _fallback_claim_source_ids(
             continue
         return [source_id]
     return []
-
-
-def _insufficient_role_view(role: str) -> dict[str, object]:
-    return {
-        "role": role,
-        "status": "insufficient_evidence",
-        "view": "證據不足，暫不形成此角色判斷。",
-        "evidence_refs": [],
-        "source_ids": [],
-    }
-
-
-def _mark_role_insufficient(view: dict[str, object], *, expected_role: str | None = None) -> None:
-    if expected_role is not None:
-        view["role"] = expected_role
-    view["status"] = "insufficient_evidence"
-    view["view"] = "證據不足，暫不形成此角色判斷。"
-    view.pop("risk_note", None)
-    view.pop("deterministic_facts", None)
-    view["evidence_refs"] = []
-    view["source_ids"] = []
 
 
 def _repair_market_drivers(
@@ -1344,27 +1461,19 @@ def _attach_deterministic_facts(
     *,
     evidence_index: dict[str, dict[str, object]],
 ) -> None:
-    for item in payload.get("focus_tickers", []):
+    for item in payload.get("per_ticker", []):
         if not isinstance(item, dict):
             continue
-        role_values = [value for value in item.get("analyst_views", []) if isinstance(value, dict)]
-        role_values.extend(
-            value
-            for value in (item.get("bull_case"), item.get("bear_case"))
-            if isinstance(value, dict)
-        )
-        role_values.extend(value for value in (item.get("risk_chair"),) if isinstance(value, dict))
-        for value in role_values:
-            refs = value.get("evidence_refs")
-            if not isinstance(refs, list):
-                continue
-            facts = [
-                fact
-                for ref in refs
-                if (fact := _deterministic_fact_text(str(ref), evidence_index.get(str(ref), {})))
-            ]
-            if facts:
-                value["deterministic_facts"] = list(dict.fromkeys(facts))[:3]
+        refs = item.get("evidence_refs")
+        if not isinstance(refs, list):
+            continue
+        facts = [
+            fact
+            for ref in refs
+            if (fact := _deterministic_fact_text(str(ref), evidence_index.get(str(ref), {})))
+        ]
+        if facts:
+            item["deterministic_facts"] = list(dict.fromkeys(facts))[:3]
 
 
 def _deterministic_fact_text(ref: str, evidence: dict[str, object]) -> str:
@@ -1392,54 +1501,6 @@ def _deterministic_fact_text(ref: str, evidence: dict[str, object]) -> str:
     return ""
 
 
-def _enforce_focus_support_floor(
-    payload: dict[str, object],
-    *,
-    evidence_index: dict[str, dict[str, object]],
-) -> None:
-    focus_tickers = payload.get("focus_tickers")
-    if not isinstance(focus_tickers, list):
-        return
-    kept: list[dict[str, object]] = []
-    for item in focus_tickers:
-        if not isinstance(item, dict):
-            continue
-        symbol = str(item.get("symbol", "")).upper()
-        role_values = [
-            view
-            for view in item.get("analyst_views", [])
-            if isinstance(view, dict) and view.get("status") == "supported"
-        ]
-        role_values.extend(
-            value
-            for value in (item.get("bull_case"), item.get("bear_case"))
-            if isinstance(value, dict) and value.get("status") == "supported"
-        )
-        chair = item.get("risk_chair")
-        if isinstance(chair, dict):
-            role_values.append(chair)
-        same_symbol_support = sum(
-            _view_has_same_symbol_evidence(value, symbol=symbol, evidence_index=evidence_index)
-            for value in role_values
-        )
-        ticker_role_refs = [
-            value
-            for value in role_values
-            if value is not chair and isinstance(value.get("evidence_refs"), list)
-        ]
-        has_model_role_refs = any(value["evidence_refs"] for value in ticker_role_refs)
-        if same_symbol_support == 0 and not has_model_role_refs:
-            continue
-        if same_symbol_support == 1:
-            item["ai_stance"] = "watch"
-            if isinstance(chair, dict):
-                chair["conclusion"] = "同標的角色支撐有限，AI 暫以觀察處理。"
-                chair.pop("ai_stance", None)
-                chair.pop("quant_alignment", None)
-        kept.append(item)
-    payload["focus_tickers"] = kept
-
-
 def _view_has_same_symbol_evidence(
     value: dict[str, object],
     *,
@@ -1452,35 +1513,6 @@ def _view_has_same_symbol_evidence(
     return any(
         str(evidence_index.get(str(ref), {}).get("symbol", "")).upper() == symbol for ref in refs
     )
-
-
-def _derive_risk_chair_fields(
-    payload: dict[str, object],
-    *,
-    quant_stances: dict[str, str],
-) -> None:
-    focus_tickers = payload.get("focus_tickers")
-    if not isinstance(focus_tickers, list):
-        return
-    for item in focus_tickers:
-        if not isinstance(item, dict) or not isinstance(item.get("risk_chair"), dict):
-            continue
-        chair = item["risk_chair"]
-        ai_stance = item.get("ai_stance")
-        supplied_stance = chair.get("ai_stance")
-        if supplied_stance is not None and supplied_stance != ai_stance:
-            raise ValueError("risk chair stance must match focus ticker ai_stance")
-        chair["ai_stance"] = ai_stance
-        quant_stance = quant_stances.get(str(item.get("symbol", "")).upper())
-        supplied_alignment = chair.get("quant_alignment")
-        if quant_stance is None:
-            if supplied_alignment not in {"aligned", "disagreed"}:
-                raise ValueError("risk chair quant alignment is missing")
-            continue
-        expected = "aligned" if quant_stance == ai_stance else "disagreed"
-        if supplied_alignment is not None and supplied_alignment != expected:
-            raise ValueError("risk chair quant alignment is invalid")
-        chair["quant_alignment"] = expected
 
 
 def validate_investment_claims(
@@ -1507,26 +1539,14 @@ def validate_investment_claims(
             allowed={"market", "macro", "policy", "news_event"},
         )
     _validate_claim_entry(payload["watchlist_view"], sources=sources, allowed={"risk"})
-    for item in payload["focus_tickers"]:
+    for item in payload["per_ticker"]:
+        if item.get("status") == "insufficient_evidence":
+            continue
         symbols = {str(item.get("symbol", "")).upper()}
-        for view in [*item.get("analyst_views", []), item["bull_case"], item["bear_case"]]:
-            if view.get("status") == "insufficient_evidence":
-                continue
-            role = str(view.get("role"))
-            claim_type = role if role in ANALYST_ROLES else "mixed"
-            _validate_claim_entry(
-                {**view, "claim_type": claim_type},
-                sources=sources,
-                allowed={claim_type},
-                symbols=symbols,
-            )
         _validate_claim_entry(
-            {
-                "claim_type": "risk_chair",
-                "source_ids": item["risk_chair"]["source_ids"],
-            },
+            {**item, "claim_type": "mixed"},
             sources=sources,
-            allowed={"risk_chair"},
+            allowed={"mixed"},
             symbols=symbols,
         )
     for item in payload["catalysts"]:
@@ -1545,28 +1565,23 @@ def validate_investment_evidence(
     payload: dict[str, Any],
     *,
     evidence_index: dict[str, dict[str, object]],
-    quant_stances: dict[str, str] | None = None,
 ) -> None:
     _validate_evidence_refs(payload, evidence_index=evidence_index)
     market_view = payload.get("market_view")
-    focus = payload.get("focus_tickers")
-    if not isinstance(market_view, dict) or not isinstance(focus, list):
-        raise ValueError("investment committee contract is invalid")
+    per_ticker = payload.get("per_ticker")
+    if not isinstance(market_view, dict) or not isinstance(per_ticker, list):
+        raise ValueError("investment synthesis contract is invalid")
     for field in ("macro_view", "technical_view", "risk_chair_view", "evidence_refs"):
         if field not in market_view:
-            raise ValueError("investment committee market view is incomplete")
-    for item in focus:
+            raise ValueError("investment synthesis market view is incomplete")
+    for item in per_ticker:
         if not isinstance(item, dict):
-            raise ValueError("investment synthesis focus ticker is invalid")
-        _validate_focus_ticker(
-            item,
-            evidence_index=evidence_index,
-            quant_stances=quant_stances or {},
-        )
+            raise ValueError("investment synthesis per-ticker item is invalid")
+        _validate_per_ticker_item(item, evidence_index=evidence_index)
     _validate_macro_semantics(market_view, evidence_index)
     _validate_market_technical_semantics(market_view, evidence_index)
-    _validate_relative_strength_language(market_view, focus, evidence_index)
-    _validate_metric_language(focus, evidence_index)
+    _validate_relative_strength_language(market_view, per_ticker, evidence_index)
+    _validate_metric_language(per_ticker, evidence_index)
     for catalyst in payload.get("catalysts", []):
         if not isinstance(catalyst, dict):
             continue
@@ -1575,90 +1590,51 @@ def validate_investment_evidence(
             raise ValueError("catalyst requires a future event source")
 
 
-def _validate_focus_ticker(
+def _validate_per_ticker_item(
     item: dict[str, object],
     *,
     evidence_index: dict[str, dict[str, object]],
-    quant_stances: dict[str, str],
 ) -> None:
     symbol = str(item.get("symbol", "")).upper()
-    views = item.get("analyst_views")
-    if not isinstance(views, list) or len(views) > 3:
-        raise ValueError("investment synthesis analyst_views is invalid")
-    roles: set[str] = set()
-    for view in views:
-        if not isinstance(view, dict):
-            raise ValueError("investment synthesis analyst view must be an object")
-        role = str(view.get("role", ""))
-        if role not in ANALYST_ROLES or role in roles:
-            raise ValueError(f"investment synthesis analyst role is invalid: {role}")
-        roles.add(role)
-        _validate_role_view(view, expected_role=role, symbol=symbol, evidence_index=evidence_index)
-    for field, role in (("bull_case", "bull"), ("bear_case", "bear")):
-        view = item.get(field)
-        if not isinstance(view, dict):
-            raise ValueError(f"investment synthesis {field} is invalid")
-        _validate_role_view(view, expected_role=role, symbol=symbol, evidence_index=evidence_index)
-    chair = item.get("risk_chair")
-    if not isinstance(chair, dict):
-        raise ValueError("investment synthesis risk_chair is invalid")
-    _validate_narrative(chair, fields=("conclusion",))
-    unresolved = chair.get("unresolved_unknown")
-    if not isinstance(unresolved, str):
-        raise ValueError("investment synthesis field unresolved_unknown must be text")
-    if unresolved.strip():
-        _validate_narrative(chair, fields=("unresolved_unknown",))
-    if chair.get("ai_stance") != item.get("ai_stance"):
-        raise ValueError("risk chair stance must match focus ticker ai_stance")
-    quant = quant_stances.get(symbol)
-    if quant:
-        expected = "aligned" if quant == item.get("ai_stance") else "disagreed"
-        if chair.get("quant_alignment") != expected:
-            raise ValueError("risk chair quant alignment is invalid")
-    _validate_role_evidence(chair, role="risk_chair", symbol=symbol, evidence_index=evidence_index)
-    cited_refs = [
-        ref
-        for value in [*views, item["bull_case"], item["bear_case"], chair]
-        for ref in value.get("evidence_refs", [])
-        if isinstance(ref, str) and ref in evidence_index
-    ]
-    if cited_refs and all(
-        evidence_index[ref].get("observation_only") is True for ref in cited_refs
-    ):
-        if item.get("ai_stance") != "watch":
-            raise ValueError("observation-only evidence requires watch stance")
-
-
-def _validate_role_view(
-    view: dict[str, object],
-    *,
-    expected_role: str,
-    symbol: str,
-    evidence_index: dict[str, dict[str, object]],
-) -> None:
-    if view.get("role") != expected_role:
-        raise ValueError(
-            "investment synthesis role is invalid: "
-            f"expected {expected_role}, got {view.get('role')}"
-        )
-    refs = view.get("evidence_refs")
-    sources = view.get("source_ids")
-    if view.get("status") == "insufficient_evidence":
-        if not isinstance(view.get("view"), str):
-            raise ValueError("insufficient evidence view must be text")
-        if refs or sources:
-            raise ValueError("insufficient evidence role must not cite evidence")
+    if item.get("qualitative_view") not in set(QUALITATIVE_VIEW_ENUM):
+        raise ValueError("investment synthesis qualitative_view is invalid")
+    refs = item.get("evidence_refs")
+    source_ids = item.get("source_ids")
+    if item.get("status") == "insufficient_evidence":
+        if refs or source_ids:
+            raise ValueError("insufficient evidence per-ticker item must not cite evidence")
+        if (
+            item.get("qualitative_view") != "neutral"
+            or item.get("bull_points")
+            or item.get("bear_points")
+        ):
+            raise ValueError("insufficient evidence per-ticker item must stay neutral")
+        _validate_narrative(item, fields=("thesis",))
         return
-    _validate_narrative(view, fields=("view",))
-    if str(view.get("risk_note", "")).strip():
-        _validate_narrative(view, fields=("risk_note",))
-    if view.get("status") != "supported" or not refs or not sources:
-        raise ValueError("supported role requires evidence")
-    _validate_role_evidence(view, role=expected_role, symbol=symbol, evidence_index=evidence_index)
-    if expected_role in {"news_event", "bull", "bear"} and all(
-        evidence_index[str(ref)].get("observation_only") is True for ref in refs
-    ):
-        raise ValueError("observation-only evidence cannot support directional role")
+    if item.get("status") != "supported":
+        raise ValueError("investment synthesis per-ticker status is invalid")
+    _validate_narrative(item, fields=("thesis",))
+    _validate_narrative_list(item.get("bull_points"), max_items=2)
+    _validate_narrative_list(item.get("bear_points"), max_items=2)
+    _validate_narrative_list(item.get("risk_flags"), max_items=2)
+    _validate_per_ticker_catalysts(item.get("catalysts"))
+    if not refs or not source_ids:
+        raise ValueError("supported per-ticker item requires evidence")
+    _validate_role_evidence(item, role="mixed", symbol=symbol, evidence_index=evidence_index)
+    if _cites_only_observation_only_evidence(item, evidence_index=evidence_index):
+        raise ValueError("observation-only evidence cannot support a directional view")
+
+
+def _validate_narrative_list(values: object, *, max_items: int) -> None:
+    if not isinstance(values, list) or len(values) > max_items:
+        raise ValueError("investment synthesis narrative list is invalid")
+    for text in values:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("investment synthesis narrative list item must be text")
+        if len(text) > SHORT_TEXT_MAX_LENGTH:
+            raise ValueError("investment synthesis narrative list item exceeds length limit")
+        if not re.search("[㐀-鿿]", text):
+            raise ValueError("investment synthesis narrative list item must use Chinese")
 
 
 def _validate_role_evidence(
@@ -1775,21 +1751,22 @@ def _validate_market_technical_semantics(
 
 def _validate_relative_strength_language(
     market_view: dict[str, object],
-    focus_tickers: list[dict[str, object]],
+    per_ticker: list[dict[str, object]],
     evidence_index: dict[str, dict[str, object]],
 ) -> None:
     values: list[dict[str, object]] = [
         {"view": market_view.get(field), "evidence_refs": market_view.get("evidence_refs", [])}
         for field in ("macro_view", "technical_view", "risk_chair_view")
     ]
-    for item in focus_tickers:
-        values.extend([*item.get("analyst_views", []), item["bull_case"], item["bear_case"]])
-        values.append(
-            {
-                "view": item["risk_chair"].get("conclusion"),
-                "evidence_refs": item["risk_chair"].get("evidence_refs", []),
-            }
-        )
+    for item in per_ticker:
+        refs = item.get("evidence_refs", [])
+        for text in (
+            item.get("thesis", ""),
+            *item.get("bull_points", []),
+            *item.get("bear_points", []),
+            *item.get("risk_flags", []),
+        ):
+            values.append({"view": text, "evidence_refs": refs})
     ratio_pattern = re.compile(
         r"(相對強弱|relative strength).{0,12}(低於|高於|小於|大於|below|above)\s*1",
         re.I,
@@ -1812,13 +1789,19 @@ def _validate_relative_strength_language(
 
 
 def _validate_metric_language(
-    focus_tickers: list[dict[str, object]],
+    per_ticker: list[dict[str, object]],
     evidence_index: dict[str, dict[str, object]],
 ) -> None:
-    for item in focus_tickers:
-        values = [*item.get("analyst_views", []), item["bull_case"], item["bear_case"]]
-        for value in values:
-            reason = _unsupported_metric_language_reason(value, evidence_index=evidence_index)
+    for item in per_ticker:
+        if item.get("status") == "insufficient_evidence":
+            continue
+        refs = item.get("evidence_refs", [])
+        texts = (item.get("thesis", ""), *item.get("bull_points", []), *item.get("bear_points", []))
+        for text in texts:
+            reason = _unsupported_metric_language_reason(
+                {"status": "supported", "view": text, "evidence_refs": refs},
+                evidence_index=evidence_index,
+            )
             if reason:
                 raise ValueError(reason)
 
@@ -1968,7 +1951,7 @@ def _validate_narrative(value: object, *, fields: tuple[str, ...]) -> None:
         )
         if len(text) > limit:
             raise ValueError(f"investment synthesis field {field} exceeds length limit")
-        if not re.search(r"[\u3400-\u9fff]", text):
+        if not re.search(r"[㐀-鿿]", text):
             raise ValueError(f"investment synthesis field {field} must use Traditional Chinese")
 
 
@@ -2115,30 +2098,34 @@ def _select_prompt_sources(
     payload: dict[str, object],
     *,
     tickers: list[dict[str, object]],
-    limit: int = 6,
+    ticker_symbols: list[str],
+    limit: int | None = None,
+    text_limit: int = 50,
 ) -> list[dict[str, object]]:
     catalog = [source for source in payload.get("source_catalog", []) if isinstance(source, dict)]
     by_id = {str(source["id"]): source for source in catalog if isinstance(source.get("id"), str)}
+    resolved_limit = limit if limit is not None else max(6, 6 * max(1, len(ticker_symbols)))
     selected_ids: list[str] = []
 
     def add(source_id: object) -> None:
         normalized = str(source_id)
-        if normalized in by_id and normalized not in selected_ids and len(selected_ids) < limit:
+        under_limit = len(selected_ids) < resolved_limit
+        if normalized in by_id and normalized not in selected_ids and under_limit:
             selected_ids.append(normalized)
 
-    focus_symbols = _prompt_focus_symbols(payload)
-    focus_symbol = focus_symbols[0] if focus_symbols else None
-    focus_row = next(
-        (row for row in tickers if str(row.get("symbol", "")).upper() == focus_symbol),
-        None,
-    )
-    if focus_row is not None:
+    for symbol in ticker_symbols:
+        row = next(
+            (r for r in tickers if str(r.get("symbol", "")).upper() == symbol),
+            None,
+        )
+        if row is None:
+            continue
         for category in ("technical", "fundamental", "news_event"):
             source = next(
                 (
                     candidate
                     for candidate in catalog
-                    if _source_supports_role(candidate, symbol=focus_symbol, role=category)
+                    if _source_supports_role(candidate, symbol=symbol, role=category)
                 ),
                 None,
             )
@@ -2160,39 +2147,46 @@ def _select_prompt_sources(
             if isinstance(values, dict) and values.get("source_id") in by_id:
                 add(values.get("source_id"))
                 break
-    if focus_row is not None:
-        for source_id in focus_row.get("source_ids", []):
+
+    for symbol in ticker_symbols:
+        row = next(
+            (r for r in tickers if str(r.get("symbol", "")).upper() == symbol),
+            None,
+        )
+        if row is None:
+            continue
+        for source_id in row.get("source_ids", []):
             source = by_id.get(str(source_id))
             if source is not None and source.get("source_type") in {"news", "event", "filing"}:
-                if not _source_supports_role(
-                    source,
-                    symbol=focus_symbol,
-                    role="news_event",
-                ):
+                if not _source_supports_role(source, symbol=symbol, role="news_event"):
                     continue
             if source is not None and _prompt_source_is_claim_eligible(source):
-                previous_size = len(selected_ids)
                 add(source_id)
-                if len(selected_ids) > previous_size:
-                    break
+
     for source in catalog:
         source_type = source.get("source_type")
         if source_type == "macro" or (
             source_type in {"event", "news", "filing"}
-            and focus_symbol
-            and _source_supports_role(source, symbol=focus_symbol, role="news_event")
+            and any(
+                _source_supports_role(source, symbol=symbol, role="news_event")
+                for symbol in ticker_symbols
+            )
         ):
             add(source.get("id"))
+
     for source in catalog:
         if source.get("source_type") in {"news", "event", "filing", "fundamentals", "market"}:
             symbols = {str(value).upper() for value in source.get("symbols", [])}
-            if symbols and not ({"SPY", focus_symbol} & symbols):
+            if symbols and not ({"SPY", *ticker_symbols} & symbols):
                 continue
-        if source.get("source_type") in {"news", "event", "filing"} and focus_symbol:
-            if not _source_supports_role(source, symbol=focus_symbol, role="news_event"):
+        if source.get("source_type") in {"news", "event", "filing"} and ticker_symbols:
+            if not any(
+                _source_supports_role(source, symbol=symbol, role="news_event")
+                for symbol in ticker_symbols
+            ):
                 continue
         add(source.get("id"))
-    return [_compact_source(by_id[source_id]) for source_id in selected_ids]
+    return [_compact_source(by_id[source_id], text_limit=text_limit) for source_id in selected_ids]
 
 
 def _source_supports_role(
@@ -2243,14 +2237,16 @@ def _prompt_source_priority(source: dict[str, object] | None) -> int:
     }.get(str(source.get("source_type")), 99)
 
 
-def _compact_source(source: dict[str, object]) -> dict[str, object]:
+def _compact_source(source: dict[str, object], *, text_limit: int = 50) -> dict[str, object]:
     source_type = source.get("source_type")
     compact: dict[str, object] = {
         "id": source.get("id"),
         "type": source_type,
     }
     if source_type not in {"market", "macro", "fundamentals"}:
-        compact["text"] = _short_text(f"{source.get('title', '')}: {source.get('summary', '')}", 50)
+        compact["text"] = _short_text(
+            f"{source.get('title', '')}: {source.get('summary', '')}", text_limit
+        )
     if source.get("published_at"):
         compact["date"] = source["published_at"]
     if isinstance(source.get("symbols"), list) and source["symbols"]:
@@ -2283,7 +2279,22 @@ def _ranked_tickers(tickers: list[dict[str, object]]) -> list[dict[str, object]]
     )
 
 
-def _prompt_focus_symbols(payload: dict[str, object]) -> list[str]:
+def _all_ticker_symbols(payload: dict[str, object]) -> list[str]:
+    tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
+    symbols: list[str] = []
+    for row in tickers:
+        symbol = str(row.get("symbol", "")).upper()
+        if symbol and symbol not in symbols:
+            symbols.append(symbol)
+    return symbols
+
+
+def _ranked_ticker_symbols(
+    payload: dict[str, object],
+    symbols: list[str],
+    *,
+    limit: int,
+) -> list[str]:
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
     support = _role_support_matrix(payload, tickers=tickers)
     eligible = [
@@ -2297,7 +2308,9 @@ def _prompt_focus_symbols(payload: dict[str, object]) -> list[str]:
         ),
         reverse=True,
     )
-    return [str(row.get("symbol", "")).upper() for row in ranked[:1]]
+    ranked_symbols = [str(row.get("symbol", "")).upper() for row in ranked]
+    allowed = set(symbols)
+    return [symbol for symbol in ranked_symbols if symbol in allowed][:limit]
 
 
 def _role_support_matrix(

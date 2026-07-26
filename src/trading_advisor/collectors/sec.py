@@ -6,10 +6,10 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 from trading_advisor.analytics.fundamentals import build_fundamental_snapshot
 from trading_advisor.models import FundamentalSnapshot, SourceItem
+from trading_advisor.net import RetryExhaustedError, RetryPolicy, http_get_json
 
 SEC_BASE_URL = "https://data.sec.gov"
 
@@ -472,11 +472,14 @@ def _format_value(value: object, unit: str) -> str:
 
 
 def _request_json(url: str, *, user_agent: str, timeout: float) -> dict[str, object]:
-    request = Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
     try:
-        with urlopen(request, timeout=timeout) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+        data = http_get_json(
+            url,
+            headers={"User-Agent": user_agent, "Accept": "application/json"},
+            timeout=timeout,
+            policy=RetryPolicy(),
+        )
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, RetryExhaustedError) as exc:
         raise SecConfigError(f"SEC request failed: {exc}") from exc
     if not isinstance(data, dict):
         raise SecConfigError("SEC response must be a JSON object")

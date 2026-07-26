@@ -59,7 +59,10 @@ def build_watchlist_report_payload(
     report_date: str,
     timezone: str = "Asia/Taipei",
 ) -> dict[str, object]:
-    evidence_by_symbol = {symbol: select_evidence_for_symbol(symbol, items) for symbol in watchlist}
+    evidence_by_symbol = {
+        symbol: select_evidence_for_symbol(symbol, items, as_of_date=report_date)
+        for symbol in watchlist
+    }
     missing_direct_symbols = [
         symbol for symbol, matches in evidence_by_symbol.items() if not has_direct_evidence(matches)
     ]
@@ -129,20 +132,23 @@ def _build_ticker_row(symbol: str, items: list[SourceItem]) -> dict[str, object]
             "risks": ["No current source evidence is available for this ticker."],
             "source_ids": ["missing-fixture-evidence"],
             "evidence_sources": [],
+            "degraded_reason": "No source evidence is available for this ticker.",
         }
 
     combined = " ".join(item.summary for item in items).lower()
-    stance = _classify_stance(combined)
-    confidence = _confidence_for_stance(stance, len(items))
     evidence = [item.summary for item in items[:3]]
     risks = _risks_for_text(combined)
-    rationale = _rationale_for(symbol, stance, evidence)
+    degraded_reason = (
+        "No deterministic quant score is available for this ticker; "
+        "stance is not derived from live market data."
+    )
+    rationale = f"{symbol} is marked watch: {degraded_reason}"
     return {
         "symbol": symbol,
         "company_name": symbol,
-        "stance": stance,
+        "stance": "watch",
         "horizon": "swing",
-        "confidence": confidence,
+        "confidence": 0.0,
         "rationale": rationale,
         "evidence": evidence,
         "evidence_sources": [
@@ -157,6 +163,7 @@ def _build_ticker_row(symbol: str, items: list[SourceItem]) -> dict[str, object]
         ],
         "risks": risks,
         "source_ids": [item.id for item in items],
+        "degraded_reason": degraded_reason,
     }
 
 
@@ -171,47 +178,28 @@ def _build_ticker_row_from_matches(
     source_items = [match.source_item for match in matches]
     combined = " ".join(item.summary for item in source_items).lower()
     has_direct = bool(direct_matches)
-    stance = _classify_stance(combined) if has_direct else "watch"
-    confidence = _confidence_for_stance(stance, len(direct_matches or matches))
-    if not has_direct:
-        confidence = min(confidence, 0.35)
     evidence = [_evidence_text(symbol, match, has_direct=has_direct) for match in matches]
     risks = _risks_for_text(combined)
-    rationale = _rationale_for(symbol, stance, evidence)
-    if not has_direct:
-        rationale = f"{symbol} is marked watch because only market-context evidence is available."
+    degraded_reason = (
+        "No deterministic quant score is available for this ticker; "
+        "stance is not derived from live market data."
+        if has_direct
+        else "Only market-context evidence is available for this ticker."
+    )
+    rationale = f"{symbol} is marked watch: {degraded_reason}"
     return {
         "symbol": symbol,
         "company_name": symbol,
-        "stance": stance,
+        "stance": "watch",
         "horizon": "swing",
-        "confidence": confidence,
+        "confidence": 0.0,
         "rationale": rationale,
         "evidence": evidence,
         "evidence_sources": [evidence_source_payload(match) for match in matches],
         "risks": risks,
         "source_ids": [match.source_item.id for match in matches],
+        "degraded_reason": degraded_reason,
     }
-
-
-def _classify_stance(text: str) -> str:
-    positive = any(term in text for term in ["resilient", "improved", "firm", "demand"])
-    negative = any(
-        term in text
-        for term in ["revised lower", "weakened", "price incentives", "margin pressure", "risk"]
-    )
-    if positive and not negative:
-        return "buy"
-    if negative and not positive:
-        return "sell"
-    if positive and negative:
-        return "hold"
-    return "watch"
-
-
-def _confidence_for_stance(stance: str, evidence_count: int) -> float:
-    base = {"buy": 0.62, "hold": 0.58, "sell": 0.61, "watch": 0.5}[stance]
-    return min(0.85, round(base + evidence_count * 0.03, 2))
 
 
 def _risks_for_text(text: str) -> list[str]:
@@ -225,11 +213,6 @@ def _risks_for_text(text: str) -> list[str]:
     if not risks:
         risks.append("Evidence is limited; validate the stance with fresh source data.")
     return risks
-
-
-def _rationale_for(symbol: str, stance: str, evidence: list[str]) -> str:
-    first_evidence = evidence[0] if evidence else "No evidence available."
-    return f"{symbol} is marked {stance} based on direct evidence: {first_evidence}"
 
 
 def _watchlist_warnings(missing_direct_symbols: list[str]) -> list[str]:

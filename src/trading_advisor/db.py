@@ -183,7 +183,7 @@ def load_market_bars(conn: sqlite3.Connection, *, symbol: str) -> list[MarketBar
         )
         for row in rows
     ]
-    precedence = {"twelve-data": 3, "yahoo": 2, "stooq": 1}
+    precedence = {"twelve-data": 3, "yahoo": 2, "stooq": 1, "stooq-backfill": 1}
     best_by_date: dict[str, MarketBar] = {}
     for bar in bars:
         current = best_by_date.get(bar.date)

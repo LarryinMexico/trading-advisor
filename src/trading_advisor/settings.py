@@ -47,6 +47,11 @@ class ProviderDefinition:
     base_url: str | None = None
     base_url_env: str | None = None
     max_requests_per_run: int = 0
+    # Free-tier rate limits (llm/budget.py). 0 means "not configured" --
+    # only providers that need batching (Gemini) set these; Groq/Ollama stay
+    # at their existing single-request-per-run behavior.
+    requests_per_minute: int = 0
+    tokens_per_minute_budget: int = 0
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,20 @@ class MarketUniverseConfig:
     @property
     def all_symbols(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys((*self.core_symbols, *self.sector_symbols)))
+
+
+@dataclass(frozen=True)
+class CalibrationUniverseConfig:
+    """A larger, fixed symbol set used only for walk-forward calibration.
+
+    Kept separate from `watchlist.yml`: the watchlist is small and hand-picked
+    (survivorship-biased), which gives factor validation too little
+    cross-sectional power. This universe never drives live collection or
+    reporting -- only `scripts/backfill_history.py` and the calibration
+    harness read it.
+    """
+
+    tickers: tuple[str, ...]
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -221,6 +240,8 @@ def load_provider_config(path: Path, *, allow_env_overrides: bool = False) -> Pr
             base_url=_optional_str(raw.get("base_url")),
             base_url_env=_optional_str(raw.get("base_url_env")),
             max_requests_per_run=max_requests,
+            requests_per_minute=int(raw.get("requests_per_minute", 0)),
+            tokens_per_minute_budget=int(raw.get("tokens_per_minute_budget", 0)),
         )
 
     default_provider = str(data.get("default_llm_provider", "groq"))
@@ -263,6 +284,15 @@ def load_market_universe_config(path: Path) -> MarketUniverseConfig:
         sector_symbols=tuple(symbol.strip().upper() for symbol in sectors),
         fred_series={key.strip().upper(): value.strip() for key, value in raw_fred.items()},
     )
+
+
+def load_calibration_universe_config(path: Path) -> CalibrationUniverseConfig:
+    data = _load_yaml(path)
+    tickers = _string_list(data.get("tickers"), field="calibration universe tickers")
+    normalized = tuple(
+        dict.fromkeys(ticker.strip().upper() for ticker in tickers if ticker.strip())
+    )
+    return CalibrationUniverseConfig(tickers=normalized)
 
 
 def _optional_str(value: object) -> str | None:

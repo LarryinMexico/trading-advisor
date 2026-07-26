@@ -65,6 +65,25 @@ def test_watchlist_report_records_evidence_sources_with_relationships() -> None:
     ]
 
 
+def test_watchlist_report_never_fabricates_stance_when_direct_evidence_exists() -> None:
+    items = load_fixture_source_items(ROOT / "tests/fixtures/sample_report/source_items.json")
+
+    payload = build_watchlist_report_payload(
+        items,
+        watchlist=["MSFT"],
+        report_type="daily",
+        report_date="2026-06-09",
+    )
+    row = payload["tickers"][0]
+
+    # MSFT's fixture summary contains "resilient" and "margin pressure";
+    # keyword matching used to read that as a buy or hold signal. Without a
+    # deterministic quant score, the degraded payload must stay honest.
+    assert row["stance"] == "watch"
+    assert row["confidence"] == 0.0
+    assert row["degraded_reason"]
+
+
 def test_evidence_score_breakdown_exposes_freshness_relevance_and_quality() -> None:
     fixture_items = load_fixture_source_items(
         ROOT / "tests/fixtures/sample_report/source_items.json"
@@ -88,6 +107,78 @@ def test_evidence_score_breakdown_exposes_freshness_relevance_and_quality() -> N
         + match.quality_score,
         3,
     )
+
+
+def test_freshness_score_decays_meaningfully_with_age_and_is_not_a_flat_constant() -> None:
+    fresh = _source_item(
+        id="fresh-item",
+        symbol="MSFT",
+        published_at="2026-07-26T00:00:00+00:00",
+        summary="Fresh update.",
+        source_type="news",
+        url="https://example.test/fresh-item",
+    )
+    three_days_old = _source_item(
+        id="three-days-old-item",
+        symbol="MSFT",
+        published_at="2026-07-23T00:00:00+00:00",
+        summary="Three days old update.",
+        source_type="news",
+        url="https://example.test/three-days-old-item",
+    )
+    ancient = _source_item(
+        id="ancient-item",
+        symbol="MSFT",
+        published_at="2020-01-01T00:00:00+00:00",
+        summary="Very old update.",
+        source_type="news",
+        url="https://example.test/ancient-item",
+    )
+
+    matches = select_evidence_for_symbol(
+        "MSFT",
+        [fresh, three_days_old, ancient],
+        as_of_date="2026-07-26",
+    )
+    scores = {match.source_item.id: match.freshness_score for match in matches}
+
+    # A same-day item should score near the 5.0 ceiling.
+    assert scores["fresh-item"] > 4.5
+    # A 3-day-old news item is at the news half-life: roughly half the fresh score.
+    assert 2.0 < scores["three-days-old-item"] < 3.0
+    # A multi-year-old item should have decayed to nearly nothing, not ~0.18 for everything.
+    assert scores["ancient-item"] < 0.01
+    assert scores["fresh-item"] > scores["three-days-old-item"] > scores["ancient-item"]
+
+
+def test_freshness_score_uses_slower_decay_for_non_news_source_types() -> None:
+    filing = _source_item(
+        id="filing-item",
+        symbol="MSFT",
+        published_at="2026-06-26T00:00:00+00:00",
+        summary="30 days old filing.",
+        source_type="filing",
+        url="https://example.test/filing-item",
+    )
+    news = _source_item(
+        id="news-item",
+        symbol="MSFT",
+        published_at="2026-06-26T00:00:00+00:00",
+        summary="30 days old news.",
+        source_type="news",
+        url="https://example.test/news-item",
+    )
+
+    matches = select_evidence_for_symbol(
+        "MSFT",
+        [filing, news],
+        as_of_date="2026-07-26",
+    )
+    scores = {match.source_item.id: match.freshness_score for match in matches}
+
+    # Both are 30 days old, but filings decay on a 30-day half-life while
+    # news decays on a 3-day half-life, so the filing should score much higher.
+    assert scores["filing-item"] > scores["news-item"]
 
 
 def test_evidence_selection_ranks_newer_direct_sources_when_quality_is_equal() -> None:

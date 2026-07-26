@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
+from trading_advisor.db import connect_database, load_latest_report_payload
 from trading_advisor.delivery.email import (
     EmailSettings,
     SmtpClient,
@@ -30,6 +32,7 @@ def deliver_generated_report(
     smtp_factory: Callable[..., SmtpClient] | None = None,
     require_live_synthesis: bool = False,
     expected_synthesis_model: str | None = None,
+    previous_payload: dict[str, object] | None = None,
 ) -> None:
     resolved_settings = settings or load_email_settings()
     try:
@@ -56,16 +59,51 @@ def deliver_generated_report(
     synthesis = payload.get("investment_synthesis")
     if not isinstance(synthesis, dict):
         synthesis = payload.get("synthesis")
-    focus = synthesis.get("focus_tickers", []) if isinstance(synthesis, dict) else []
+    per_ticker = synthesis.get("per_ticker", []) if isinstance(synthesis, dict) else []
+    focus_count = sum(
+        1 for item in per_ticker if isinstance(item, dict) and item.get("status") == "supported"
+    )
     message = build_report_email(
         report_type=report_type,
         report_date=report_date,
-        body_html_text=render_email_summary(payload),
+        body_html_text=render_email_summary(payload, previous_payload=previous_payload),
         regime=regime,
-        focus_count=len(focus) if isinstance(focus, list) else 0,
+        focus_count=focus_count,
         settings=resolved_settings,
     )
     _send(message, settings=resolved_settings, smtp_factory=smtp_factory)
+
+
+def load_previous_report_payload(
+    db_path: Path,
+    *,
+    report_type: str,
+    json_path: Path,
+) -> dict[str, object] | None:
+    """Best-effort lookup of the prior same-type report for the email's "today's changes" diff.
+
+    Returns None (rendered as a first-report state) whenever the state is
+    unavailable -- a missing/uninitialized DB, an unreadable JSON report, or a
+    report_date field that cannot be parsed -- rather than failing the caller.
+    """
+    if not db_path.exists():
+        return None
+    try:
+        current = json.loads(json_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    report_date = current.get("report_date") if isinstance(current, dict) else None
+    if not isinstance(report_date, str):
+        return None
+    try:
+        with connect_database(db_path) as conn:
+            return load_latest_report_payload(
+                conn,
+                report_type=report_type,
+                before_date=report_date,
+            )
+    except sqlite3.OperationalError:
+        return None
 
 
 def _send_quality_alert(

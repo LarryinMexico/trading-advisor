@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 
+from trading_advisor.analytics import factors
 from trading_advisor.analytics.market import compute_market_metrics, compute_market_regime
 from trading_advisor.analytics.scoring import build_tactical_signal
 from trading_advisor.models import MarketBar
@@ -21,15 +22,6 @@ SCORE_BUCKETS = (
     ("strong_buy", 50.0, math.inf),
 )
 
-V2_FACTORS = (
-    "trend_position",
-    "medium_trend",
-    "momentum_5d",
-    "momentum_20d",
-    "excess_20d",
-    "volume_confirmation",
-    "volatility_penalty",
-)
 V2_COST_BPS = (0, 10, 25)
 
 
@@ -40,6 +32,28 @@ def load_calibration_status(
     expected_model_version: str = "deterministic-quant-v1",
     max_age_days: int = 90,
 ) -> str:
+    """Load the live-gating calibration status.
+
+    `path is None` means no manifest has ever been produced -- genuinely
+    "we have never validated this," which is why that case alone returns
+    "unvalidated" (the one status that still allows rule-based buy/sell
+    labels through _signal_label). An *expired* manifest is a different,
+    worse situation: it means calibration ran, and it either passed or
+    failed, but nobody has re-run it recently enough to trust that
+    conclusion still holds. That must fail closed as "stale" -- callers
+    (reports/evidence_first.py) treat "stale" exactly like "failed," never
+    falling back to a status that permits live signals.
+
+    `expected_model_version` still defaults to v1: the committed
+    data/artifacts/quant-calibration-latest.json is v1-versioned, and the
+    live daily/weekly pipeline calls this with no override. Cutting the
+    live default over to v2 is a deployment step (regenerate a v2 manifest
+    against backfilled calibration_universe.yml history, confirm it either
+    validates or fails closed, then update the pipeline call sites) --
+    doing it in this signature alone, with no v2 artifact yet on disk,
+    would make load_calibration_status raise on every scheduled run instead
+    of gracefully reporting "unvalidated"/"stale".
+    """
     if path is None:
         return "unvalidated"
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -52,7 +66,7 @@ def load_calibration_status(
     if status not in {"validated", "failed", "insufficient"}:
         raise ValueError("calibration status is invalid")
     if _manifest_is_too_old(payload, as_of_date=as_of_date, max_age_days=max_age_days):
-        return "unvalidated"
+        return "stale"
     return status
 
 
@@ -218,6 +232,11 @@ def evaluate_walk_forward_v2(
     }
     gates = _v2_gates(scored_observations, serialized_folds, metrics)
     status = _v2_predictive_value_status(gates)
+    # The last fold's IC-fitted weights are what production would freeze and
+    # use going forward (the most recent, most information-rich training
+    # window) -- kept here even while shadow_mode/live_signal_enabled stay
+    # False, so promotion is just flipping those flags once gates pass.
+    frozen_weights = serialized_folds[-1]["feature_weights"] if serialized_folds else {}
     return {
         "model_version": "deterministic-quant-v2",
         "evaluation_scope": "price-volume-only-shadow",
@@ -229,7 +248,8 @@ def evaluate_walk_forward_v2(
         "last_signal_date": max((item["date"] for item in scored_observations), default=None),
         "sample_count": len(scored_observations),
         "horizons": list(horizons),
-        "factors": list(V2_FACTORS),
+        "factors": list(factors.FACTOR_NAMES),
+        "weights": frozen_weights,
         "cost_bps": list(V2_COST_BPS),
         "timing": {
             "signal": "close_t",
@@ -290,6 +310,18 @@ def _signal_observations(
         for symbol, values in ordered.items()
     }
     benchmark = ordered["SPY"]
+    # Precomputed once per symbol and reused across every signal date for
+    # that symbol -- this is the same compute_raw_factor_series/
+    # standardize_snapshot pair reports/evidence_first.py uses in
+    # production, so the backtest can never silently diverge from what a
+    # live report would have scored on the same bars.
+    raw_series_by_symbol = {
+        symbol: factors.compute_raw_factor_series(
+            ordered[symbol], benchmark_bars=None if symbol == "SPY" else benchmark
+        )
+        for symbol in watchlist
+        if symbol in ordered
+    }
     observations: list[dict[str, object]] = []
     for signal_date in sorted(signal_dates):
         market_metrics: dict[str, dict[str, float | str]] = {}
@@ -305,7 +337,8 @@ def _signal_observations(
         for symbol in watchlist:
             index = by_symbol_date.get(symbol, {}).get(signal_date)
             values = ordered.get(symbol)
-            if values is None or index is None or index < 49:
+            series = raw_series_by_symbol.get(symbol)
+            if values is None or index is None or index < 49 or series is None:
                 continue
             if any(index + horizon >= len(values) for horizon in horizons):
                 continue
@@ -313,13 +346,12 @@ def _signal_observations(
                 values[: index + 1],
                 benchmark_bars=_bars_through(benchmark, signal_date),
             )
+            factor_snapshot = factors.standardize_snapshot(series, index=index)
             signal = build_tactical_signal(
                 symbol,
                 metrics,
+                factor_snapshot=factor_snapshot,
                 market_regime=str(regime["label"]),
-                event_score=0.0,
-                coverage=0.8,
-                freshness=1.0,
             )
             close = values[index].close
             observations.append(
@@ -328,6 +360,7 @@ def _signal_observations(
                     "symbol": symbol,
                     "score": float(signal["score"]),
                     "stance": str(signal["stance"]),
+                    "coverage": float(signal["coverage"]),
                     "forward_returns": {
                         horizon: ((values[index + horizon].close / close) - 1) * 100
                         for horizon in horizons
@@ -353,6 +386,14 @@ def _v2_observations(
         symbol: {bar.date: index for index, bar in enumerate(values)}
         for symbol, values in ordered.items()
     }
+    # Same rationale as _signal_observations: one raw factor series per
+    # symbol, reused across every signal date, computed with the exact
+    # function reports/evidence_first.py calls in production.
+    raw_series_by_symbol = {
+        symbol: factors.compute_raw_factor_series(ordered[symbol], benchmark_bars=benchmark)
+        for symbol in watchlist
+        if symbol in ordered
+    }
     observations: list[dict[str, object]] = []
     for signal_date in sorted(signal_dates):
         benchmark_index = by_symbol_date["SPY"].get(signal_date)
@@ -367,18 +408,18 @@ def _v2_observations(
             horizon: ((benchmark[benchmark_index + horizon].close / benchmark_entry) - 1) * 100
             for horizon in horizons
         }
-        benchmark_through = benchmark[: benchmark_index + 1]
         for symbol in watchlist:
             values = ordered.get(symbol)
             index = by_symbol_date.get(symbol, {}).get(signal_date)
-            if values is None or index is None or index < 49:
+            series = raw_series_by_symbol.get(symbol)
+            if values is None or index is None or index < 49 or series is None:
                 continue
             if index + max(horizons) >= len(values):
                 continue
             entry = values[index + 1].open
             if entry <= 0:
                 continue
-            metrics = compute_market_metrics(values[: index + 1], benchmark_bars=benchmark_through)
+            snapshot = factors.standardize_snapshot(series, index=index)
             absolute_returns = {
                 horizon: ((values[index + horizon].close / entry) - 1) * 100 for horizon in horizons
             }
@@ -386,7 +427,8 @@ def _v2_observations(
                 {
                     "date": signal_date,
                     "symbol": symbol,
-                    "features": _v2_features(metrics),
+                    "standardized": snapshot.standardized,
+                    "coverage": snapshot.coverage,
                     "forward_returns": {
                         horizon: {
                             "absolute": absolute_returns[horizon],
@@ -397,24 +439,6 @@ def _v2_observations(
                 }
             )
     return observations
-
-
-def _v2_features(metrics: dict[str, float | str]) -> dict[str, float]:
-    close = float(metrics["close"])
-    sma20 = float(metrics["sma20"])
-    sma50 = float(metrics["sma50"])
-    return_20d = float(metrics["return_20d"])
-    volume_ratio = float(metrics["volume_ratio_20d"])
-    volume_direction = 1.0 if return_20d >= 0 else -1.0
-    return {
-        "trend_position": ((close / sma20) - 1) * 100 if sma20 else 0.0,
-        "medium_trend": ((sma20 / sma50) - 1) * 100 if sma50 else 0.0,
-        "momentum_5d": float(metrics["return_5d"]),
-        "momentum_20d": return_20d,
-        "excess_20d": float(metrics["relative_strength_20d"]),
-        "volume_confirmation": volume_direction * max(0.0, volume_ratio - 1.0) * 100,
-        "volatility_penalty": -float(metrics["realized_volatility_20d"]),
-    }
 
 
 def _observations_by_date(
@@ -428,26 +452,26 @@ def _observations_by_date(
 
 def _v2_train_weights(observations: list[dict[str, object]], *, horizon: int) -> dict[str, float]:
     feature_ics: dict[str, float] = {}
-    for factor in V2_FACTORS:
-        values = [
-            (
-                float(_features(observation)[factor]),
-                float(_forward_return(observation, horizon, "excess_vs_spy")),
-            )
+    for factor_name in factors.FACTOR_NAMES:
+        pairs = [
+            (value, float(_forward_return(observation, horizon, "excess_vs_spy")))
             for observation in observations
+            if (value := _standardized(observation).get(factor_name)) is not None
         ]
-        feature_ics[factor] = _spearman(values) or 0.0
-    selected = [factor for factor, value in feature_ics.items() if value > 0]
+        feature_ics[factor_name] = (_spearman(pairs) or 0.0) if len(pairs) >= 2 else 0.0
+    selected = [factor_name for factor_name, value in feature_ics.items() if value > 0]
     if len(selected) < 3:
         selected = [
-            factor
-            for factor, _value in sorted(
+            factor_name
+            for factor_name, _value in sorted(
                 feature_ics.items(), key=lambda item: item[1], reverse=True
             )[:3]
         ]
-    raw = {factor: max(feature_ics[factor], 0.0) + 0.001 for factor in selected}
+    raw = {factor_name: max(feature_ics[factor_name], 0.0) + 0.001 for factor_name in selected}
     total = sum(raw.values())
-    weights = {factor: raw.get(factor, 0.0) / total for factor in V2_FACTORS}
+    weights = {
+        factor_name: raw.get(factor_name, 0.0) / total for factor_name in factors.FACTOR_NAMES
+    }
     return _cap_weights(weights, cap=0.35)
 
 
@@ -459,36 +483,38 @@ def _cap_weights(weights: dict[str, float], *, cap: float) -> dict[str, float]:
         subtotal = sum(remaining.values())
         if subtotal <= 0:
             equal = remaining_total / len(remaining)
-            capped.update({factor: equal for factor in remaining})
+            capped.update({factor_name: equal for factor_name in remaining})
             break
-        scaled = {factor: value / subtotal * remaining_total for factor, value in remaining.items()}
-        over_cap = {factor: value for factor, value in scaled.items() if value > cap}
+        scaled = {
+            factor_name: value / subtotal * remaining_total
+            for factor_name, value in remaining.items()
+        }
+        over_cap = {factor_name: value for factor_name, value in scaled.items() if value > cap}
         if not over_cap:
             capped.update(scaled)
             break
-        for factor in over_cap:
-            capped[factor] = cap
+        for factor_name in over_cap:
+            capped[factor_name] = cap
             remaining_total -= cap
-            remaining.pop(factor)
-    rounded = {factor: round(capped.get(factor, 0.0), 6) for factor in V2_FACTORS}
+            remaining.pop(factor_name)
+    rounded = {
+        factor_name: round(capped.get(factor_name, 0.0), 6) for factor_name in factors.FACTOR_NAMES
+    }
     drift = 1.0 - sum(rounded.values())
     if rounded:
-        candidates = {factor: value for factor, value in rounded.items() if value + drift <= cap}
+        candidates = {
+            factor_name: value for factor_name, value in rounded.items() if value + drift <= cap
+        }
         recipient = max(candidates or rounded, key=rounded.get)
         rounded[recipient] = round(rounded[recipient] + drift, 6)
     return rounded
 
 
 def _v2_score(observation: dict[str, object], weights: dict[str, float]) -> float:
-    features = _features(observation)
-    score = sum(
-        _bounded_feature(features[factor]) * weights.get(factor, 0.0) for factor in V2_FACTORS
-    )
-    return round(score, 6)
-
-
-def _bounded_feature(value: float) -> float:
-    return max(-100.0, min(100.0, value * 10.0))
+    # Backtest and production must score off the exact same function --
+    # this is the fix for the P1 mismatch (calibration used to hand-roll a
+    # different linear-combination formula than the live report).
+    return factors.composite_score(_standardized(observation), weights=weights)
 
 
 def _v2_thresholds(scores: list[float]) -> dict[str, float]:
@@ -636,6 +662,9 @@ def _v2_gates(
     leave_one_symbol_out = _leave_one_symbol_out_gate(observations)
     if not leave_one_symbol_out["passed"]:
         failure_reasons.append("leave_one_symbol_out_does_not_preserve_conclusion")
+    confidence_monotonic = _confidence_monotonic_gate(observations, horizon=20)
+    if not confidence_monotonic["passed"]:
+        failure_reasons.append("confidence_not_monotonic_with_hit_rate")
     return {
         "required_folds": {
             "required": 12,
@@ -673,7 +702,60 @@ def _v2_gates(
             "passed": "5d_rank_ic_significantly_negative" not in failure_reasons,
         },
         "leave_one_symbol_out": leave_one_symbol_out,
+        "confidence_monotonic": confidence_monotonic,
         "failure_reasons": failure_reasons,
+    }
+
+
+def _confidence_monotonic_gate(
+    observations: list[dict[str, object]],
+    *,
+    horizon: int,
+) -> dict[str, object]:
+    """Checks that stronger signals actually hit more often.
+
+    True per-observation confidence depends on calibration-derived
+    reliability, which would be circular to compute during calibration
+    itself. `factors.composite_strength` (the |weighted z-score| term
+    confidence is scaled by) is used as the practical stand-in: bucket test
+    observations into strength quintiles and require hit-rate not to rank-
+    correlate negatively with strength. If a stronger reading doesn't hit
+    more often than a weaker one, the confidence score is misleading and
+    should not be trusted -- reports/evidence_first.py falls back to
+    低/中/高 bands instead of a numeric confidence when this fails.
+    """
+    scored = sorted(
+        (
+            factors.composite_strength(_standardized(observation)),
+            float(_forward_return(observation, horizon, "excess_vs_spy")) > 0,
+        )
+        for observation in observations
+    )
+    if len(scored) < 50:
+        return {
+            "passed": False,
+            "reason": "insufficient_samples",
+            "sample_count": len(scored),
+            "quintile_hit_rates": [],
+            "rank_correlation": None,
+        }
+    quintile_size = max(1, len(scored) // 5)
+    quintile_hit_rates: list[float] = []
+    for index in range(5):
+        start = index * quintile_size
+        end = len(scored) if index == 4 else (index + 1) * quintile_size
+        bucket = scored[start:end]
+        if bucket:
+            quintile_hit_rates.append(sum(hit for _strength, hit in bucket) / len(bucket))
+    rank_correlation = (
+        _spearman(list(enumerate(quintile_hit_rates))) if len(quintile_hit_rates) >= 2 else None
+    )
+    passed = rank_correlation is not None and rank_correlation > -0.05
+    return {
+        "passed": passed,
+        "sample_count": len(scored),
+        "quintile_hit_rates": quintile_hit_rates,
+        "rank_correlation": rank_correlation,
     }
 
 
@@ -707,10 +789,12 @@ def _v2_predictive_value_status(gates: dict[str, object]) -> str:
     return "validated" if not failure_reasons else "failed"
 
 
-def _features(observation: dict[str, object]) -> dict[str, float]:
-    features = observation["features"]
-    assert isinstance(features, dict)
-    return {str(key): float(value) for key, value in features.items()}
+def _standardized(observation: dict[str, object]) -> dict[str, float | None]:
+    standardized = observation["standardized"]
+    assert isinstance(standardized, dict)
+    return {
+        str(key): (None if value is None else float(value)) for key, value in standardized.items()
+    }
 
 
 def _forward_return(observation: dict[str, object], horizon: int, return_type: str) -> float:

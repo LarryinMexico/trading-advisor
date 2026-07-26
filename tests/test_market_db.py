@@ -56,6 +56,59 @@ def test_market_bars_and_provider_health_round_trip(tmp_path: Path) -> None:
     assert runs == [health]
 
 
+def test_load_market_bars_prefers_live_providers_over_stooq_backfill(tmp_path: Path) -> None:
+    db_path = tmp_path / "app.db"
+    # Same symbol/date covered by three providers: live Twelve Data must win
+    # over the historical Stooq backfill even though the backfill row is
+    # stored separately (PRIMARY KEY includes provider, so both persist).
+    overlapping_date = "2026-06-30"
+    twelve_data_bar = MarketBar(
+        symbol="SPY",
+        date=overlapping_date,
+        open=741.2,
+        high=748.02,
+        low=740.89,
+        close=746.77,
+        volume=49_944_582,
+        provider="twelve-data",
+        fetched_at="2026-07-01T08:00:00+08:00",
+    )
+    backfill_bar = MarketBar(
+        symbol="SPY",
+        date=overlapping_date,
+        open=740.0,
+        high=747.0,
+        low=739.0,
+        close=745.0,
+        volume=48_000_000,
+        provider="stooq-backfill",
+        fetched_at="2026-07-01T08:00:00+08:00",
+    )
+    # A much older date only the backfill covers -- it must still surface,
+    # since the whole point of the backfill is extending history.
+    deep_history_bar = MarketBar(
+        symbol="SPY",
+        date="2015-01-05",
+        open=200.0,
+        high=201.0,
+        low=199.0,
+        close=200.5,
+        volume=10_000_000,
+        provider="stooq-backfill",
+        fetched_at="2026-07-01T08:00:00+08:00",
+    )
+
+    with connect_database(db_path) as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_market_bars(conn, [twelve_data_bar, backfill_bar, deep_history_bar])
+        bars = load_market_bars(conn, symbol="SPY")
+
+    by_date = {bar.date: bar for bar in bars}
+    assert by_date[overlapping_date].provider == "twelve-data"
+    assert by_date[overlapping_date].close == 746.77
+    assert by_date["2015-01-05"].provider == "stooq-backfill"
+
+
 def test_weekly_sqlite_loader_excludes_incomplete_bar(tmp_path: Path) -> None:
     bars = [
         MarketBar("SPY", value, 100, 101, 99, 100, 1_000, "twelve-data", "2026-07-10")

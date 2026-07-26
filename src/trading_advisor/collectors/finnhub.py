@@ -4,10 +4,11 @@ import json
 import re
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
+from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
-from trading_advisor.models import SourceItem
+from trading_advisor.models import EarningsSurprise, SourceItem
+from trading_advisor.net import RetryExhaustedError, RetryPolicy, http_get_json
 
 FINNHUB_URL = "https://finnhub.io/api/v1"
 
@@ -95,6 +96,39 @@ def parse_earnings_calendar(
     return items
 
 
+def parse_earnings_surprises(
+    symbol: str,
+    payload: object,
+) -> list[EarningsSurprise]:
+    """Parse Finnhub `/stock/earnings` (actual vs. estimate EPS surprise history).
+
+    Feeds analytics/factors.py::compute_factor_snapshot's `earnings_events`
+    parameter for the earnings_surprise_pead factor. Not currently wired
+    into live collection (collectors/live_data.py) -- see that module's
+    docstring notes -- so this parser exists and is tested on its own, and
+    the factor honestly reports no coverage until it is wired in.
+    """
+    if not isinstance(payload, list):
+        return []
+    normalized_symbol = symbol.strip().upper()
+    results: list[EarningsSurprise] = []
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        report_date = str(entry.get("period", "")).strip()
+        surprise_percent = entry.get("surprisePercent")
+        if not report_date or not isinstance(surprise_percent, int | float):
+            continue
+        results.append(
+            EarningsSurprise(
+                symbol=normalized_symbol,
+                report_date=report_date,
+                surprise_pct=float(surprise_percent),
+            )
+        )
+    return sorted(results, key=lambda surprise: surprise.report_date)
+
+
 def parse_company_profile(
     symbol: str,
     payload: object,
@@ -133,14 +167,14 @@ def request_finnhub_json(
     if not api_key.strip():
         raise FinnhubError("FINNHUB_API_KEY is required")
     query = urlencode(params)
-    request = Request(
-        f"{FINNHUB_URL}/{endpoint}?{query}",
-        headers={"X-Finnhub-Token": api_key, "Accept": "application/json"},
-    )
     try:
-        with urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
+        return http_get_json(
+            f"{FINNHUB_URL}/{endpoint}?{query}",
+            headers={"X-Finnhub-Token": api_key, "Accept": "application/json"},
+            timeout=timeout,
+            policy=RetryPolicy(),
+        )
+    except (URLError, TimeoutError, json.JSONDecodeError, RetryExhaustedError) as exc:
         raise FinnhubError("Finnhub request failed") from exc
 
 

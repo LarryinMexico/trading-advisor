@@ -6,12 +6,36 @@ from html import escape
 from urllib.parse import urlparse
 
 from trading_advisor.analytics.scoring import STRATEGIC_WEIGHTS, TACTICAL_WEIGHTS
+from trading_advisor.reports.diffing import ChangeSet, diff_payloads
+from trading_advisor.reports.status import run_telemetry_line
+
+_FACTOR_LABELS = {
+    "mom_12_1": "12個月動能",
+    "mom_vol_adj": "風險調整動能",
+    "str_reversal": "短期反轉",
+    "high_52w_prox": "52週高點距離",
+    "trend_dist": "趨勢乖離",
+    "rel_strength_63d": "63日相對報酬差",
+    "low_vol": "低波動",
+    "volume_conf": "量價確認",
+    "xs_rank_momentum": "同組動能排名",
+    "quality_gpa": "獲利品質",
+    "fcf_yield_cont": "自由現金流殖利率",
+    "balance_cont": "淨現金／資產",
+    "earnings_surprise_pead": "財報意外延續",
+}
 
 
-def render_email_summary(payload: dict[str, object]) -> str:
+def render_email_summary(
+    payload: dict[str, object],
+    *,
+    previous_payload: dict[str, object] | None = None,
+) -> str:
     report_type = str(payload.get("report_type", "daily"))
     report_date = str(payload.get("report_date", "unknown-date"))
+    weekly = report_type == "weekly"
     tickers = [row for row in payload.get("tickers", []) if isinstance(row, dict)]
+    ranked_tickers = sorted(tickers, key=_observation_rank, reverse=True)
     synthesis = _dict(payload.get("investment_synthesis")) or _dict(payload.get("synthesis"))
     market = _dict(payload.get("market_overview"))
     sources = {
@@ -21,6 +45,7 @@ def render_email_summary(payload: dict[str, object]) -> str:
     }
     label = "美股晨報" if report_type == "daily" else "美股週報"
     title = f"{label} {report_date}"
+    change_set = diff_payloads(payload, previous_payload)
 
     return (
         "<!doctype html>\n"
@@ -32,23 +57,82 @@ def render_email_summary(payload: dict[str, object]) -> str:
         "<body>\n"
         '<main class="email-page">\n'
         f"<h1>{escape(title)}</h1>\n"
+        f"{_header_chip_section(payload, synthesis)}\n"
         f"{_data_scope_note(payload, market, tickers)}\n"
+        f"{_changes_section(change_set)}"
         f"{_synthesis_status_note(synthesis)}"
-        f"{_calibration_section(payload)}"
-        f"{_market_section(market, synthesis, sources)}"
-        f"{_drivers_section(synthesis, sources)}"
+        f"{_market_section(market)}"
         f"{_watchlist_view_section(synthesis, sources)}"
-        f"{_focus_section(tickers, synthesis, sources)}"
-        f"{_key_observations_section(tickers, weekly=report_type == 'weekly')}"
-        f"{_weekly_changes_section(tickers) if report_type == 'weekly' else ''}"
-        f"{_watchlist_section(tickers, weekly=report_type == 'weekly')}"
-        f"{_score_guide_section(weekly=report_type == 'weekly')}"
+        f"{_watchlist_section(ranked_tickers, weekly=weekly)}"
+        f"{_focus_section(ranked_tickers, synthesis, sources, weekly=weekly)}"
+        f"{_weekly_changes_section(tickers) if weekly else ''}"
         f"{_catalyst_section(payload, synthesis, sources)}"
-        f"{_risk_section(payload, synthesis, sources)}"
+        f"{_calibration_section(payload)}"
+        f"{_risk_section(payload, synthesis, sources, weekly=weekly)}"
         "</main>\n"
         "</body>\n"
         "</html>\n"
     )
+
+
+def _header_chip_section(
+    payload: dict[str, object],
+    synthesis: dict[str, object],
+) -> str:
+    calibration = _dict(payload.get("calibration"))
+    calibration_status = str(
+        calibration.get("status") or payload.get("quant_calibration_status") or ""
+    ).strip()
+    warnings = [value for value in payload.get("warnings", []) if str(value).strip()]
+    if calibration_status not in {"", "validated"}:
+        chip_class, chip_text = "chip-warning", "校準未通過，訊號僅供觀察"
+    elif _is_synthesis_fallback(synthesis) or warnings:
+        chip_class, chip_text = "chip-warning", "資料品質警示，詳見頁尾"
+    else:
+        chip_class, chip_text = "chip-ok", "正常"
+    report_type = str(payload.get("report_type", "daily"))
+    run_label = "每日" if report_type == "daily" else "每週"
+    report_date = str(payload.get("report_date", "unknown-date"))
+    return (
+        '<p class="status-line">'
+        f'<span class="chip {chip_class}">{escape(chip_text)}</span> '
+        f"{escape(run_label)}報告 · {escape(report_date)}</p>"
+    )
+
+
+def _changes_section(change_set: ChangeSet) -> str:
+    if change_set.is_first_report:
+        return (
+            '<section class="panel"><h2>今日變化</h2>'
+            "<p>首次報告，尚無前次資料可比較。</p></section>"
+        )
+    if not change_set.has_changes:
+        return '<section class="panel"><h2>今日變化</h2><p>今日無重大變化。</p></section>'
+    lines = []
+    for change in change_set.stance_changes:
+        lines.append(
+            f'<li><a href="#ticker-{escape(change.symbol, quote=True)}">'
+            f"{escape(change.symbol)}</a>：Stance "
+            f"{escape(change.previous_stance)} → {escape(change.current_stance)}</li>"
+        )
+    for move in change_set.score_moves:
+        lines.append(
+            f'<li><a href="#ticker-{escape(move.symbol, quote=True)}">{escape(move.symbol)}</a>：'
+            f"分數 {move.previous_score:.0f} → {move.current_score:.0f}"
+            f"（{move.delta:+.0f}）</li>"
+        )
+    for change in change_set.evidence_changes:
+        detail = "新增可用證據" if change.current_status == "supported" else "證據不再充分"
+        lines.append(
+            f'<li><a href="#ticker-{escape(change.symbol, quote=True)}">'
+            f"{escape(change.symbol)}</a>：{detail}</li>"
+        )
+    for earnings in change_set.new_earnings:
+        symbol_text = f"{escape(earnings.symbol)}：" if earnings.symbol else ""
+        lines.append(
+            f"<li>{symbol_text}{escape(earnings.event_date)} 財報 - {escape(earnings.title)}</li>"
+        )
+    return f'<section class="panel"><h2>今日變化</h2><ul>{"".join(lines)}</ul></section>'
 
 
 def _data_scope_note(
@@ -59,14 +143,14 @@ def _data_scope_note(
     generated_at = str(payload.get("generated_at", payload.get("report_date", "unknown-date")))
     market_as_of = _latest_market_date(market, tickers)
     macro_as_of = _latest_macro_date(market)
-    return (
-        '<p class="note">'
-        f"報告生成 {escape(generated_at)}；"
-        f"行情截至 {escape(market_as_of or '待確認')} 已完成交易日收盤；"
-        f"宏觀最新資料至 {escape(macro_as_of or '待確認')}；"
-        "不含盤前與盤中即時報價；"
-        "內容為研究用途，不包含下單、部位大小或資產配置建議。</p>"
-    )
+    items = [
+        f"報告生成 {escape(generated_at)}",
+        f"行情截至 {escape(market_as_of or '待確認')}（已完成交易日收盤，不含盤前盤中即時報價）",
+        f"宏觀資料截至 {escape(macro_as_of or '待確認')}",
+        "研究用途，不包含下單、部位大小或資產配置建議",
+    ]
+    lines = "".join(f"<li>{item}</li>" for item in items)
+    return f'<ul class="note-list">{lines}</ul>'
 
 
 def _calibration_section(payload: dict[str, object]) -> str:
@@ -90,9 +174,11 @@ def _calibration_section(payload: dict[str, object]) -> str:
         note = "歷史樣本不足，Buy/Sell 僅作規則訊號，不代表已驗證預測力。"
     else:
         note = "尚未載入有效校準 manifest，Buy/Sell 僅作規則訊號，不代表已驗證預測力。"
+    explainer = "這裡顯示量化分數背後的權重公式，是否已用歷史資料驗證過真的具備穩定預測力。"
     return (
         f'<section class="panel calibration calibration-{escape(status)}">'
         "<h2>信號校準</h2>"
+        f'<p class="muted">{explainer}</p>'
         f"<p><strong>{escape(label)}</strong>：{escape(model)}。{escape(note)}</p>"
         "</section>"
     )
@@ -124,13 +210,8 @@ def render_data_quality_alert(report_date: str, failures: list[str]) -> str:
     )
 
 
-def _market_section(
-    market: dict[str, object],
-    synthesis: dict[str, object],
-    sources: dict[str, dict[str, object]],
-) -> str:
+def _market_section(market: dict[str, object]) -> str:
     regime = str(market.get("regime", "neutral"))
-    view = _dict(synthesis.get("market_view"))
     benchmarks = _dict(market.get("benchmarks"))
     macro = _dict(market.get("macro"))
     sectors = _dict(market.get("sectors"))
@@ -178,14 +259,6 @@ def _market_section(
             f'<p class="muted">前週環境：{escape(str(market["previous_regime"]))}；'
             f"本週變化：{escape(str(market.get('regime_change', 'changed')))}。</p>"
         )
-    fallback = _is_synthesis_fallback(synthesis)
-    committee = _deterministic_market_committee(market, view, fallback=fallback)
-    committee_lines = "".join(
-        f"<li><strong>{label}</strong>：{escape(str(text))}</li>"
-        for label, text in committee
-        if text
-    )
-    citations = _citation_links(view.get("source_ids"), sources)
     signal_summary = _regime_signal_summary(market)
     component_detail = _regime_component_detail(market)
     uneven_line = _uneven_risk_line(market)
@@ -195,85 +268,11 @@ def _market_section(
         f"{signal_summary}；訊號一致性 {_percent(market.get('agreement'))}。</p>"
         + (f'<p class="muted">{escape(component_detail)}</p>' if component_detail else "")
         + (f'<p class="muted">{escape(uneven_line)}</p>' if uneven_line else "")
-        + (
-            '<p class="muted">本段使用已完成交易日日線收盤與宏觀資料，不含盤前與盤中即時報價。</p>'
-            if regime != "unknown"
-            else ""
-        )
-        + (
-            '<h3 class="committee-title">確定性市場摘要</h3>'
-            if fallback
-            else '<h3 class="committee-title">市場投資委員會</h3>'
-        )
-        + f'<ul class="committee-list">{committee_lines or "<li>市場觀點資料不足。</li>"}</ul>'
-        f"{citations}"
         + (f'<table class="market-strip"><tr>{"".join(cells)}</tr></table>' if cells else "")
         + sector_line
         + regime_change
         + "</section>"
     )
-
-
-def _deterministic_market_committee(
-    market: dict[str, object],
-    view: dict[str, object],
-    *,
-    fallback: bool,
-) -> list[tuple[str, str]]:
-    macro = _dict(market.get("macro"))
-    benchmarks = _dict(market.get("benchmarks"))
-    macro_parts = []
-    for series_id, label in (("DGS10", "10Y"), ("DGS2", "2Y"), ("VIXCLS", "VIX")):
-        values = _dict(macro.get(series_id))
-        if values.get("value") is None:
-            continue
-        part = f"{label} {_number(values.get('value'))}（{values.get('date') or '日期待確認'}）"
-        if values.get("change") is not None:
-            part += f"（Δ {_signed_number(values.get('change'))}）"
-        macro_parts.append(part)
-    technical_parts = []
-    for symbol in ("SPY", "QQQ"):
-        metrics = _dict(benchmarks.get(symbol))
-        value = _metric(metrics, "return_20d", "return_20d_pct")
-        if isinstance(value, int | float):
-            technical_parts.append(f"{symbol} 20日報酬 {_signed_pct(value)}")
-    risk_parts = []
-    component_detail = _regime_component_detail(market).rstrip("。")
-    if component_detail:
-        risk_parts.append(component_detail)
-    if view.get("regime"):
-        risk_parts.append(f"AI 二階觀點環境標記 {view.get('regime')}")
-    return [
-        ("Macro", "；".join(macro_parts) if macro_parts else "宏觀數值資料不足。"),
-        (
-            "Quant/Technical",
-            "；".join(technical_parts) if technical_parts else "技術數值資料不足。",
-        ),
-        (
-            "風險摘要" if fallback else "Risk Chair",
-            "；".join(risk_parts) if risk_parts else "風險結論依上方市場訊號與資料品質判讀。",
-        ),
-    ]
-
-
-def _drivers_section(
-    synthesis: dict[str, object],
-    sources: dict[str, dict[str, object]],
-) -> str:
-    drivers = [item for item in synthesis.get("market_drivers", []) if isinstance(item, dict)][:3]
-    if not drivers:
-        content = "<p>無法確認上一交易日主要驅動。</p>"
-    else:
-        lines = []
-        labels = {"confirmed": "已確認", "likely": "可能", "unknown": "無法確認"}
-        for item in drivers:
-            causality = labels.get(str(item.get("causality")), "無法確認")
-            lines.append(
-                f"<li><strong>{escape(causality)}</strong>：{escape(str(item.get('claim', '')))}"
-                f"{_citation_links(item.get('source_ids'), sources)}</li>"
-            )
-        content = f"<ol>{''.join(lines)}</ol>"
-    return f'<section class="panel"><h2>上一交易日與市場驅動</h2>{content}</section>'
 
 
 def _watchlist_view_section(
@@ -304,215 +303,12 @@ def _watchlist_view_section(
     )
 
 
-def _focus_section(
-    tickers: list[dict[str, object]],
-    synthesis: dict[str, object],
-    sources: dict[str, dict[str, object]],
-) -> str:
-    by_symbol = {str(row.get("symbol")): row for row in tickers}
-    focus = [item for item in synthesis.get("focus_tickers", []) if isinstance(item, dict)][:3]
-    if not focus:
-        if _is_synthesis_fallback(synthesis):
-            return (
-                '<section class="panel"><h2>重點標的委員會</h2>'
-                "<p>AI 本次未產生重點標的二階觀點。</p></section>"
-            )
-        return (
-            '<section class="panel"><h2>重點標的委員會</h2>'
-            "<p>目前沒有足夠證據形成重點標的。</p></section>"
-        )
-    cards = []
-    role_labels = {
-        "technical": "Technical",
-        "fundamental": "Fundamental",
-        "news_event": "News/Event",
-    }
-    for item in focus:
-        symbol = str(item.get("symbol", ""))
-        quant = _effective_quant_stance(by_symbol.get(symbol, {}))
-        ai = str(item.get("ai_stance", "watch"))
-        alignment = "一致" if quant == ai else "分歧"
-        lines = []
-        views_by_role = {
-            str(view.get("role")): view
-            for view in item.get("analyst_views", [])
-            if isinstance(view, dict)
-        }
-        role_views = [(label, views_by_role.get(role)) for role, label in role_labels.items()]
-        role_views.extend(
-            (label, _dict(item.get(field)))
-            for field, label in (("bull_case", "Bull"), ("bear_case", "Bear"))
-        )
-        supported_roles = sum(_role_is_supported(view) for _, view in role_views)
-        for label, view in role_views:
-            lines.append(_role_line(label, view, sources))
-        chair = _dict(item.get("risk_chair"))
-        chair_supported = _source_ids_support_symbol(
-            chair.get("source_ids"),
-            sources=sources,
-            symbol=symbol,
-        )
-        supported_count = supported_roles + (1 if chair_supported else 0)
-        if supported_count == 0:
-            continue
-        support_note = f"角色支撐 {supported_count}/6"
-        if supported_count <= 1:
-            support_note += "，AI 證據偏弱"
-        lines.append(
-            f"<li><strong>Risk Chair</strong>：{escape(str(chair.get('conclusion', '待確認')))} "
-            f'<span class="muted">Quant {escape(quant)} / AI {escape(ai)}，{alignment}；'
-            f"{escape(support_note)}</span>"
-            f"{_citation_links(chair.get('source_ids'), sources)}</li>"
-        )
-        unknown = str(chair.get("unresolved_unknown", "")).strip()
-        if unknown:
-            lines.append(f'<li class="muted"><strong>未解問題</strong>：{escape(unknown)}</li>')
-        cards.append(
-            '<article class="focus-card">'
-            f"<h3>{escape(symbol)}</h3><ul>{''.join(lines)}</ul>"
-            "</article>"
-        )
-    if not cards:
-        return (
-            '<section class="panel"><h2>重點標的委員會</h2>'
-            "<p>目前沒有足夠證據形成重點標的。</p></section>"
-        )
-    return f'<section class="panel"><h2>重點標的委員會</h2>{"".join(cards)}</section>'
-
-
-def _role_line(
-    label: str,
-    view: dict[str, object] | None,
-    sources: dict[str, dict[str, object]],
-) -> str:
-    view = view or {}
-    if view.get("status") == "supported":
-        facts = _deterministic_facts_text(view)
-        if facts:
-            risk_note = str(view.get("risk_note", "")).strip()
-            suffix = f" {escape(risk_note)}" if risk_note else ""
-            return (
-                f"<li><strong>{escape(label)}</strong>：{facts}{suffix}"
-                f"{_citation_links(view.get('source_ids'), sources)}</li>"
-            )
-        return (
-            f"<li><strong>{escape(label)}</strong>：{escape(str(view.get('view', '')))}"
-            f"{_citation_links(view.get('source_ids'), sources)}</li>"
-        )
-    text = str(view.get("view") or "證據不足，暫不形成此角色判斷。").strip()
-    if not text:
-        text = "證據不足，暫不形成此角色判斷。"
-    if not text.startswith("證據不足"):
-        text = f"證據不足：{text}"
-    return f'<li class="muted"><strong>{escape(label)}</strong>：{escape(text)}</li>'
-
-
-def _deterministic_facts_text(view: dict[str, object]) -> str:
-    facts = view.get("deterministic_facts")
-    if not isinstance(facts, list):
-        return ""
-    clean = [str(fact).strip() for fact in facts if str(fact).strip()]
-    return escape(" ".join(clean[:3]))
-
-
-def _role_is_supported(view: dict[str, object] | None) -> bool:
-    return (
-        isinstance(view, dict)
-        and view.get("status") == "supported"
-        and isinstance(view.get("source_ids"), list)
-        and bool(view["source_ids"])
-    )
-
-
-def _source_ids_support_symbol(
-    source_ids: object,
-    *,
-    sources: dict[str, dict[str, object]],
-    symbol: str,
-) -> bool:
-    if not isinstance(source_ids, list):
-        return False
-    normalized_symbol = symbol.upper()
-    for source_id in source_ids:
-        source = sources.get(str(source_id))
-        if not source:
-            continue
-        symbols = {str(value).upper() for value in source.get("symbols", [])}
-        subject_symbol = str(source.get("subject_symbol", "")).upper()
-        if normalized_symbol in symbols or subject_symbol == normalized_symbol:
-            return True
-    return False
-
-
-def _score_guide_section(*, weekly: bool) -> str:
-    labels = {
-        "trend": "趨勢",
-        "relative_strength": "20日相對報酬差",
-        "momentum": "動能",
-        "volume_volatility": "量價／波動",
-        "events": "事件",
-        "regime": "市場環境",
-        "growth": "成長",
-        "profitability_cashflow": "獲利／現金流",
-        "balance_sheet": "資產負債表",
-        "valuation": "估值",
-        "catalysts": "催化劑",
-        "medium_trend": "中期趨勢",
-        "macro": "Macro",
-    }
-    weights = STRATEGIC_WEIGHTS if weekly else TACTICAL_WEIGHTS
-    formula = " + ".join(f"{labels[name]} {weight:.0%}" for name, weight in weights.items())
-    return (
-        '<section class="panel"><h2>分數怎麼看</h2>'
-        f"<p>{escape(formula)}</p>"
-        '<p class="muted">分數 ≥ 25 為 Buy，≤ -25 為 Sell，其餘為 Watch；'
-        "資料覆蓋率低於 75% 強制 Watch。資料／訊號品質不是勝率或上漲機率。</p>"
-        "</section>"
-    )
-
-
-def _key_observations_section(
-    tickers: list[dict[str, object]],
-    *,
-    weekly: bool,
-) -> str:
-    if weekly:
-        return ""
-    ranked = sorted(tickers, key=_observation_rank, reverse=True)
-    actionable = [
-        row
-        for row in ranked
-        if abs(_float(row.get("score"))) >= 25
-        or _has_tactical_strategic_divergence(row)
-        or _float(row.get("confidence")) >= 0.75
-    ][:5]
-    if len(actionable) < 3:
-        actionable = ranked[: min(3, len(ranked))]
-    if not actionable:
-        return (
-            '<section class="panel"><h2>關鍵分歧與觀察條件</h2>'
-            "<p>目前沒有足夠資料形成優先觀察條件。</p></section>"
-        )
-    rows = []
-    for row in actionable:
-        rows.append(
-            "<tr>"
-            f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
-            f"<td>{escape(_divergence_label(row))}</td>"
-            f'<td class="numeric">{_score_html(row.get("score"))}<br>'
-            f"{_quality_html(row.get('confidence'), row.get('quality_components'))}</td>"
-            f"<td>{escape(str(row.get('trigger_condition') or '觀察條件不足。'))}</td>"
-            f"<td>{escape(str(row.get('invalidation_condition') or '失效觀察不足。'))}</td>"
-            "</tr>"
-        )
-    return (
-        '<section class="panel"><h2>關鍵分歧與觀察條件</h2>'
-        '<p class="muted">以下為研究用觀察條件，不含盤前與盤中即時報價，'
-        "不代表下單、部位大小或資產配置建議。</p>"
-        '<table class="digest-table"><thead><tr><th>標的</th><th>分歧</th>'
-        "<th>分數／品質</th><th>觀察條件</th><th>失效觀察</th></tr></thead>"
-        f"<tbody>{''.join(rows)}</tbody></table></section>"
-    )
+_QUALITATIVE_VIEW_LABELS = {"constructive": "偏多", "neutral": "中性", "cautious": "偏空"}
+_QUALITATIVE_VIEW_BLOCK_CLASS = {
+    "constructive": "card-block-bull",
+    "cautious": "card-block-bear",
+    "neutral": "card-block-view",
+}
 
 
 def _watchlist_section(
@@ -533,28 +329,211 @@ def _watchlist_section(
         else:
             strategic = escape(_strategic_label(row))
             stance_value = f"{stance_value} / {strategic}"
-        score_details = _score_driver_summary(row, weekly=weekly)
+        symbol = str(row.get("symbol", ""))
+        detail_link = (
+            f'<a class="detail-link" href="#ticker-{escape(symbol, quote=True)}">詳情 ↓</a>'
+        )
+        score = row.get("score")
         rows.append(
             "<tr>"
-            f'<td class="symbol">{escape(str(row.get("symbol", "")))}</td>'
+            f'<td class="symbol">{escape(symbol)}</td>'
             f"<td>{stance_value}</td>"
             f"{comparison}"
-            f'<td class="numeric">{_score_html(row.get("score"))}{score_details}</td>'
-            '<td class="numeric">'
-            f"{_quality_html(row.get('confidence'), row.get('quality_components'))}</td>"
+            f'<td class="numeric"><span class="muted">{_number(score)}</span>'
+            f"{_score_bar_html(score, row.get('confidence'))}</td>"
             '<td class="numeric">'
             f"{_signed_pct_html(_metric(metrics, 'return_1d', 'return_1d_pct'))}</td>"
             '<td class="numeric">'
             f"{_signed_pct_html(_metric(metrics, 'return_20d', 'return_20d_pct'))}</td>"
+            f"<td>{detail_link}</td>"
             "</tr>"
         )
     weekly_headers = "<th>前次</th><th>變化</th>" if weekly else ""
     stance_header = "Quant" if weekly else "Tactical / Strategic"
     return (
-        '<section class="panel"><h2>完整觀察清單</h2><table class="digest-table">'
+        '<section class="panel"><h2>觀察清單總表</h2><table class="digest-table">'
         f"<thead><tr><th>標的</th><th>{stance_header}</th>{weekly_headers}"
-        "<th>分數與主因</th><th>資料／訊號品質</th><th>1D</th><th>20D</th></tr></thead>"
+        "<th>分數與方向</th><th>1D</th><th>20D</th><th></th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></section>"
+    )
+
+
+_DIRECTION_QUALITY_COLORS = {
+    ("positive", "high"): "#0f7b45",
+    ("positive", "medium"): "#4f9a6c",
+    ("positive", "low"): "#a9cdb8",
+    ("negative", "high"): "#b42318",
+    ("negative", "medium"): "#c56b60",
+    ("negative", "low"): "#e3b6ae",
+}
+_NEUTRAL_BAR_COLOR = "#c7cdd6"
+
+
+def _quality_tier(value: object) -> str:
+    if not isinstance(value, int | float):
+        return "low"
+    quality = float(value)
+    if quality >= 0.75:
+        return "high"
+    if quality >= 0.5:
+        return "medium"
+    return "low"
+
+
+def _score_bar_html(score: object, quality: object) -> str:
+    if not isinstance(score, int | float):
+        return ""
+    value = float(score)
+    tier = _quality_tier(quality)
+    if value > 0:
+        color = _DIRECTION_QUALITY_COLORS[("positive", tier)]
+    elif value < 0:
+        color = _DIRECTION_QUALITY_COLORS[("negative", tier)]
+    else:
+        color = _NEUTRAL_BAR_COLOR
+    # Diverging bar anchored at a shared center: positive scores grow the
+    # colored segment to the right of center, negative scores grow it to the
+    # left. The shape itself (which side grows) carries direction, so reading
+    # it doesn't depend on correctly distinguishing two similar bar colors.
+    half_width = min(50.0, abs(value) / 2)
+    if value >= 0:
+        cells = (
+            '<td style="width:50%;"></td>'
+            f'<td style="width:{half_width:.0f}%;background:{color};"></td>'
+            f'<td style="width:{50 - half_width:.0f}%;"></td>'
+        )
+    else:
+        cells = (
+            f'<td style="width:{50 - half_width:.0f}%;"></td>'
+            f'<td style="width:{half_width:.0f}%;background:{color};"></td>'
+            '<td style="width:50%;"></td>'
+        )
+    return (
+        '<table class="score-bar" cellpadding="0" cellspacing="0" role="presentation"><tr>'
+        f"{cells}"
+        "</tr></table>"
+    )
+
+
+def _focus_section(
+    tickers: list[dict[str, object]],
+    synthesis: dict[str, object],
+    sources: dict[str, dict[str, object]],
+    *,
+    weekly: bool,
+) -> str:
+    if not tickers:
+        return ""
+    per_ticker_by_symbol = {
+        str(item.get("symbol")): item
+        for item in synthesis.get("per_ticker", [])
+        if isinstance(item, dict)
+    }
+    fallback = _is_synthesis_fallback(synthesis)
+    cards = []
+    for row in tickers:
+        symbol = str(row.get("symbol", ""))
+        anchor_id = f'id="ticker-{escape(symbol, quote=True)}"'
+        blocks = []
+        item = per_ticker_by_symbol.get(symbol)
+        if item is not None and item.get("status") == "supported":
+            view_label = _QUALITATIVE_VIEW_LABELS.get(str(item.get("qualitative_view")), "中性")
+            view_class = _QUALITATIVE_VIEW_BLOCK_CLASS.get(
+                str(item.get("qualitative_view")), "card-block-view"
+            )
+            facts = _deterministic_facts_text(item)
+            thesis = facts or escape(str(item.get("thesis", "")))
+            blocks.append(
+                f'<div class="card-block {view_class}">'
+                f'<span class="card-block-label">觀點：{escape(view_label)}</span>'
+                f"{thesis}{_citation_links(item.get('source_ids'), sources)}</div>"
+            )
+            bull_points = [str(p) for p in item.get("bull_points", []) if str(p).strip()]
+            if bull_points:
+                blocks.append(_card_block("多方論點", bull_points, "card-block-bull"))
+            bear_points = [str(p) for p in item.get("bear_points", []) if str(p).strip()]
+            if bear_points:
+                blocks.append(_card_block("空方論點", bear_points, "card-block-bear"))
+            risk_flags = [str(f) for f in item.get("risk_flags", []) if str(f).strip()]
+            if risk_flags:
+                blocks.append(_card_block("風險提示", risk_flags, "card-block-risk"))
+            catalysts = [c for c in item.get("catalysts", []) if isinstance(c, dict)]
+            if catalysts:
+                catalyst_lines = [
+                    f"{escape(str(c.get('date', '')))} {escape(str(c.get('title', '')))}"
+                    for c in catalysts
+                ]
+                blocks.append(
+                    _card_block("催化劑", catalyst_lines, "card-block-catalyst", escape_items=False)
+                )
+        elif fallback:
+            blocks.append(
+                '<div class="card-block card-block-neutral">'
+                "AI 委員會本次不可用，僅呈現以下確定性資料。</div>"
+            )
+        else:
+            blocks.append(
+                '<div class="card-block card-block-neutral">AI 證據不足，暫不形成質化判斷。</div>'
+            )
+        score_details = _score_driver_summary(row, weekly=weekly)
+        if score_details:
+            blocks.append(
+                '<div class="card-block card-block-neutral">'
+                f'<span class="card-block-label">分數組成</span>{escape(score_details)}</div>'
+            )
+        trigger = str(row.get("trigger_condition") or "").strip()
+        invalidation = str(row.get("invalidation_condition") or "").strip()
+        if trigger:
+            blocks.append(
+                '<div class="card-block card-block-neutral">'
+                f'<span class="card-block-label">觸發條件</span>{escape(trigger)}</div>'
+            )
+        if invalidation:
+            blocks.append(
+                '<div class="card-block card-block-neutral">'
+                f'<span class="card-block-label">失效條件</span>{escape(invalidation)}</div>'
+            )
+        cards.append(
+            f'<article class="focus-card" {anchor_id}>'
+            f"<h3>{escape(symbol)}</h3>{''.join(blocks)}"
+            "</article>"
+        )
+    return f'<section class="panel"><h2>個股質化觀點</h2>{"".join(cards)}</section>'
+
+
+def _card_block(
+    label: str,
+    items: list[str],
+    css_class: str,
+    *,
+    escape_items: bool = True,
+) -> str:
+    rendered = [escape(item) if escape_items else item for item in items]
+    body = "".join(f"<div>{item}</div>" for item in rendered)
+    return (
+        f'<div class="card-block {css_class}">'
+        f'<span class="card-block-label">{escape(label)}</span>{body}</div>'
+    )
+
+
+def _deterministic_facts_text(view: dict[str, object]) -> str:
+    facts = view.get("deterministic_facts")
+    if not isinstance(facts, list):
+        return ""
+    clean = [str(fact).strip() for fact in facts if str(fact).strip()]
+    return escape(" ".join(clean[:3]))
+
+
+def _score_guide_text(*, weekly: bool) -> str:
+    weights = STRATEGIC_WEIGHTS if weekly else TACTICAL_WEIGHTS
+    formula = " + ".join(
+        f"{_FACTOR_LABELS.get(name, name)} {weight:.0%}"
+        for name, weight in weights.items()
+        if weight > 0
+    )
+    return (
+        f"分數怎麼看（僅供參考）：{formula}。分數 ≥ 25 為 Buy，≤ -25 為 Sell，其餘為 Watch；"
+        "資料覆蓋率低於 75% 強制 Watch。資料／訊號品質不是勝率或上漲機率。"
     )
 
 
@@ -636,6 +615,8 @@ def _risk_section(
     payload: dict[str, object],
     synthesis: dict[str, object],
     sources: dict[str, dict[str, object]],
+    *,
+    weekly: bool,
 ) -> str:
     risks = [item for item in synthesis.get("risk_summary", []) if isinstance(item, dict)]
     lines = [
@@ -650,13 +631,19 @@ def _risk_section(
     lines.extend(f"<li>{escape(value)}</li>" for value in dict.fromkeys(warnings))
     provider = _dict(synthesis.get("provider"))
     if provider.get("fallback_reason") in {None, ""}:
-        status = f"Groq {escape(str(provider.get('model', 'unknown')))}；fallback=none。"
+        provider_name = escape(str(provider.get("name", "unknown")).capitalize())
+        model_name = escape(str(provider.get("model", "unknown")))
+        status = f"{provider_name} {model_name}；fallback=none。"
     else:
         status = "AI 委員會未使用；本信僅包含通過 readiness 的確定性研究內容。"
+    telemetry = escape(run_telemetry_line(payload, synthesis=synthesis))
+    score_guide = escape(_score_guide_text(weekly=weekly))
     return (
         '<section class="panel warnings"><h2>風險與資料品質</h2>'
         f"<ul>{''.join(lines) or '<li>未發現額外警示。</li>'}</ul>"
-        f'<p class="muted">{status}</p></section>'
+        f'<p class="muted">{status}</p>'
+        f'<p class="muted">{telemetry}</p>'
+        f'<p class="muted">{score_guide}</p></section>'
     )
 
 
@@ -761,26 +748,12 @@ def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
     if not isinstance(dimensions, dict):
         return ""
     weights = STRATEGIC_WEIGHTS if weekly else TACTICAL_WEIGHTS
-    labels = {
-        "trend": "趨勢",
-        "relative_strength": "20日相對報酬差",
-        "momentum": "動能",
-        "volume_volatility": "量價／波動",
-        "events": "事件",
-        "regime": "市場環境",
-        "growth": "成長",
-        "profitability_cashflow": "獲利／現金流",
-        "balance_sheet": "資產負債表",
-        "valuation": "估值",
-        "catalysts": "催化劑",
-        "medium_trend": "中期趨勢",
-        "macro": "宏觀",
-    }
+    labels = _FACTOR_LABELS
     symbol = str(row.get("symbol", "")).upper()
     active_names = [
         name
         for name in weights
-        if not (not weekly and symbol == "SPY" and name == "relative_strength")
+        if weights[name] > 0 and not (not weekly and symbol == "SPY" and name == "rel_strength_63d")
     ]
     active_weight = sum(weights[name] for name in active_names)
     contributions = [
@@ -796,7 +769,7 @@ def _score_driver_summary(row: dict[str, object], *, weekly: bool) -> str:
         f"{'+' if value > 0 else ''}{labels.get(name, name)} {value:.2f}"
         for name, value in contributions
     ]
-    return f'<br><span class="muted">{" / ".join(parts)}</span>' if parts else ""
+    return " / ".join(parts)
 
 
 def _observation_rank(row: dict[str, object]) -> float:
@@ -812,14 +785,6 @@ def _has_tactical_strategic_divergence(row: dict[str, object]) -> bool:
     tactical = _effective_quant_stance(row)
     strategic = str(row.get("latest_weekly_stance") or "").strip()
     return bool(strategic and strategic not in {"尚無週報", "new"} and strategic != tactical)
-
-
-def _divergence_label(row: dict[str, object]) -> str:
-    tactical = _signal_label_text(row.get("signal_label"), _effective_quant_stance(row))
-    strategic = _strategic_label(row)
-    if strategic != "Strategic 尚無週報":
-        return f"Tactical {tactical} / {strategic}"
-    return f"Tactical {tactical}"
 
 
 def _float(value: object) -> float:
@@ -895,68 +860,16 @@ def _signed_number(value: object) -> str:
     return f"{float(value):+.2f}" if isinstance(value, int | float) else "-"
 
 
-def _score_html(value: object) -> str:
-    if not isinstance(value, int | float):
-        return '<span class="score score-neutral">-</span>'
-    score = float(value)
-    if score >= 25:
-        class_name = "score-positive"
-    elif score <= -25:
-        class_name = "score-negative"
-    else:
-        class_name = "score-neutral"
-    return f'<span class="score {class_name}">{score:,.2f}</span>'
-
-
-def _quality_html(value: object, components: object = None) -> str:
-    if not isinstance(value, int | float):
-        return '<span class="quality quality-low">資料／訊號 -</span>'
-    quality = float(value)
-    if quality >= 0.75:
-        class_name = "quality-high"
-    elif quality >= 0.5:
-        class_name = "quality-medium"
-    else:
-        class_name = "quality-low"
-    detail = ""
-    values = _dict(components)
-    if values:
-        coverage = values.get("coverage")
-        if not isinstance(coverage, int | float):
-            coverage_parts = [
-                _float(values.get("market_coverage")),
-                _float(values.get("confirmed_event_coverage", values.get("event_coverage"))),
-                1.0 if values.get("fundamental_valid") is True else 0.0,
-            ]
-            coverage = sum(coverage_parts) / len(coverage_parts)
-        fundamental_status = str(values.get("fundamental_status", ""))
-        fundamental_label = {
-            "valid": "有效",
-            "not_applicable": "不適用",
-        }.get(fundamental_status, "缺少或無效")
-        event_coverage = values.get("confirmed_event_coverage", values.get("event_coverage"))
-        event_label = "有效" if _float(event_coverage) > 0 else "無方向證據"
-        detail = (
-            f'<br><span class="muted">資料完整 {_percent(coverage)} / '
-            f"新鮮 {_percent(values.get('freshness'))} / "
-            f"因子一致 {_percent(values.get('signal_agreement'))}<br>"
-            f"基本面 {fundamental_label} / 事件 {event_label}</span>"
-        )
-    return f'<span class="quality {class_name}">資料／訊號 {_percent(value)}</span>{detail}'
-
-
 def _signal_label_text(label: object, fallback: str) -> str:
+    normalized = str(label or "").removeprefix("rule_")
     return {
         "buy": "Buy",
         "sell": "Sell",
         "watch": "Watch",
-        "rule_buy": "規則 Buy",
-        "rule_sell": "規則 Sell",
-        "rule_watch": "規則 Watch",
         "strong": "偏強",
         "weak": "偏弱",
         "neutral": "中性",
-    }.get(str(label or ""), fallback.title())
+    }.get(normalized, fallback.title())
 
 
 def _strategic_label(row: dict[str, object]) -> str:
@@ -1003,24 +916,22 @@ def _signal_label_html(row: dict[str, object]) -> str:
     label = str(row.get("signal_label") or "").strip()
     if not label:
         return escape(_effective_quant_stance(row))
+    normalized = label.removeprefix("rule_")
     labels = {
         "buy": "Buy",
         "sell": "Sell",
         "watch": "Watch",
-        "rule_buy": "規則 Buy",
-        "rule_sell": "規則 Sell",
-        "rule_watch": "規則 Watch",
         "strong": "偏強",
         "weak": "偏弱",
         "neutral": "中性",
     }
-    if label in {"buy", "rule_buy", "strong"}:
+    if normalized in {"buy", "strong"}:
         class_name = "signal-positive"
-    elif label in {"sell", "rule_sell", "weak"}:
+    elif normalized in {"sell", "weak"}:
         class_name = "signal-negative"
     else:
         class_name = "signal-neutral"
-    return f'<span class="signal {class_name}">{escape(labels.get(label, label))}</span>'
+    return f'<span class="signal {class_name}">{escape(labels.get(normalized, normalized))}</span>'
 
 
 def _safe_failure(value: str) -> str:
@@ -1170,6 +1081,15 @@ h3 {
   margin: 0 0 14px;
   color: #5d6777;
 }
+.note-list {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  color: #5d6777;
+  font-size: 12px;
+}
+.note-list li + li {
+  margin-top: 2px;
+}
 .muted {
   color: #5d6777;
   font-size: 12px;
@@ -1178,6 +1098,66 @@ h3 {
   color: #245a9b;
   text-decoration: underline;
 }
+.status-line {
+  margin: 0 0 10px;
+}
+.chip {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.chip-ok { background: #0f7b45; }
+.chip-warning { background: #b45309; }
+.score-bar {
+  width: 80px;
+  height: 8px;
+  margin-top: 3px;
+  background: #eef2f6;
+  border-collapse: collapse;
+}
+.score-bar td {
+  height: 8px;
+  padding: 0;
+}
+.detail-link {
+  color: #245a9b;
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.focus-card {
+  scroll-margin-top: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #eef2f6;
+}
+.focus-card:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.card-block {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.card-block-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+.card-block-view { background: #eef2f6; color: #18212f; }
+.card-block-bull { background: #e8f5ee; color: #0f7b45; }
+.card-block-bear { background: #fdecea; color: #b42318; }
+.card-block-risk { background: #fff4d6; color: #80620b; }
+.card-block-catalyst { background: #eef2f6; color: #245a9b; }
+.card-block-neutral { background: #f8fafc; color: #5d6777; }
 .regime {
   display: inline-block;
   padding: 2px 8px;

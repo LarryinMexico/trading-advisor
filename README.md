@@ -3,8 +3,9 @@
 Local-first decision-support research system for a user-defined US stock watchlist.
 
 Phase 9 builds an evidence-first daily and weekly research workflow with deterministic market
-analytics, cited Groq synthesis, watchlist-wide risk analysis, and scheduled Gmail delivery. It does
-not use OpenAI API keys, Codex Automation, broker APIs, or paid infrastructure.
+analytics, cited Gemini synthesis (Groq single-ticker fallback), watchlist-wide risk analysis, and
+scheduled Gmail delivery. It does not use OpenAI API keys, Codex Automation, broker APIs, or paid
+infrastructure.
 
 ## Scope
 
@@ -34,10 +35,8 @@ uv run pytest -q
 uv run ruff check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python scripts/check_live_sources.py --all
-uv run python scripts/run_daily.py --use-live-data --use-llm --llm-provider groq \
-  --llm-model openai/gpt-oss-120b
-uv run python scripts/run_weekly.py --use-llm --llm-provider groq \
-  --llm-model openai/gpt-oss-120b
+uv run python scripts/run_daily.py --use-live-data --use-llm --llm-model gemini-3.5-flash
+uv run python scripts/run_weekly.py --use-llm --llm-model gemini-3.5-flash
 ```
 
 Report commands write redacted JSON and HTML diagnostics to `output/`. Fixtures are loaded only
@@ -51,21 +50,26 @@ and source quality.
 Repeated sources are deduplicated before rendering, and weak market context can be filtered by
 score threshold.
 Live report JSON includes deterministic market regime, technical metrics, aligned fundamentals,
-quant scores, source catalog, provider health, and strict-schema Groq synthesis. Groq may add a
-second opinion but cannot change quant scores, quant stances, source attribution, or market data.
-The single Groq request acts as a compact investment committee: Macro, Quant/Technical,
-Fundamental, News/Event, Bull, Bear, and Risk Chair. The free-tier prompt currently selects the
-single highest-priority, best-supported ticker for role-by-role review; the schema permits up to
-three. All configured tickers remain in the deterministic table.
+quant scores, source catalog, provider health, and strict-schema qualitative synthesis (Gemini by
+default, Groq as fallback). The model may add a qualitative second opinion per ticker
+(`constructive`/`neutral`/`cautious`, never buy/sell) but cannot change quant scores, quant
+stances, source attribution, or market data. Gemini requests batch across the full watchlist so
+every configured ticker gets a real write-up; if Gemini is unavailable, the Groq fallback reverts
+to a single highest-priority, best-supported ticker, and the rest of the watchlist is shown with an
+explicit "insufficient evidence" note rather than being silently omitted. All configured tickers
+remain in the deterministic table either way.
 
 ## How Quant Scores Work
 
-The report uses deterministic, explainable rules. These scores are research diagnostics: they are
+The report scores tickers with a continuous, academically-grounded factor library
+(`analytics/factors.py`), not hand-bucketed thresholds. Both the live report and the walk-forward
+calibration backtest call the exact same factor functions, so the backtest can never silently
+diverge from what a live report would have scored. These scores are research diagnostics: they are
 not a probability of profit, a forecast return, or a substitute for independent investment
-judgment. The live report path still uses `deterministic-quant-v1`; its weights and thresholds are
-heuristic until the walk-forward calibration workflow demonstrates stable out-of-sample predictive
-value. `deterministic-quant-v2` is currently a shadow-only calibration research artifact and does
-not change report stances.
+judgment. The live report path still uses `deterministic-quant-v1` weights as a heuristic prior
+until a validated `deterministic-quant-v2` calibration artifact supplies IC-fitted weights;
+`deterministic-quant-v2` is currently a shadow-only calibration research artifact and does not
+change report stances.
 
 ### Market Regime
 
@@ -74,62 +78,94 @@ Each available signal contributes `-1`, `0`, or `+1`, so the total ranges from `
 `score >= 2` is `risk-on`, `score <= -2` is `risk-off`, and the remaining range is `neutral`.
 Agreement is the larger of the positive or negative signal counts divided by the number of
 available signals. For example, a score of `+4` with four positive and two neutral signals is
-displayed as "4 of 6 signals positive", not as a percentage return.
+displayed as "4 of 6 signals positive", not as a percentage return. Regime is not itself a scored
+factor below; it only dampens confidence when a score fights the regime (a bullish score during
+risk-off, or a bearish score during risk-off) -- see Signal Quality.
+
+### Factor Standardization
+
+Each price/volume factor is standardized against a symbol's *own* trailing 252-session history
+using a robust median/MAD z-score, clipped to `[-3, +3]`, not a cross-sectional z-score: the
+watchlist is far too small (16 tickers) for a cross-sectional comparison to mean anything, but a
+symbol's own history is not. Short-history symbols have their MAD denominator shrunk toward a
+peer-pooled MAD so they are not overconfident before they have much history of their own.
+Fundamental factors (quarterly cadence) use a fixed documented scale instead, since they lack
+enough independent observations for a rolling 252-session MAD. The composite score is
+`100 * tanh(weighted_mean_z / 1.5)`, renormalized over whichever factors are available.
 
 ### Daily Tactical Score
 
-Every dimension ranges from `-100` to `+100`. The weighted sum therefore also ranges from `-100`
-to `+100`.
+Tactical (daily) weights are purely price/volume-driven -- ETFs have no fundamentals, so a daily
+read must not depend on them:
 
-| Dimension | Weight |
+| Factor | Weight |
 | --- | ---: |
-| `trend` | 25% |
-| `relative_strength` | 20% |
-| `momentum` | 15% |
-| `volume_volatility` | 10% |
-| `events` | 20% |
-| `regime` | 10% |
+| `mom_12_1` | 18% |
+| `mom_vol_adj` | 12% |
+| `str_reversal` | 8% |
+| `high_52w_prox` | 12% |
+| `trend_dist` | 16% |
+| `rel_strength_63d` | 16% |
+| `low_vol` | 10% |
+| `volume_conf` | 8% |
+| `xs_rank_momentum` | 0% |
+| `quality_gpa` | 0% |
+| `fcf_yield_cont` | 0% |
+| `balance_cont` | 0% |
+| `earnings_surprise_pead` | 0% |
 
-If data coverage is below `0.75`, the stance is forced to `watch`. Otherwise, scores at or above
-`+25` map to `buy`, scores at or below `-25` map to `sell`, and scores between those thresholds
-map to `watch`. Calibration controls how those labels are shown to readers: validated manifests may
-show formal Buy/Sell/Watch, unvalidated or insufficient manifests show rule-based labels, and failed
-manifests keep the formal stance at Watch while displaying only bias labels such as strong, weak, or
-neutral. A score exactly at a threshold is a borderline signal, not a strong conviction.
+The last five factors are pinned at 0% because nothing currently supplies the peer or
+earnings-surprise data they need (see `analytics/factors.py`'s module docstring); a 0%-weighted
+factor is excluded from both the score and the coverage requirement below, so it can never force a
+ticker to `watch` just because that data isn't wired up yet.
 
-Example calculations from the current rules:
-
-```text
-AAPL: trend +25 + relative strength +10 + regime +10 = +45 (buy)
-QQQ:  trend -12.5 + relative strength -10 + momentum -15 + regime +10 = -27.5 (sell)
-```
+Coverage counts only the factors with non-zero weight in the active profile.
+If coverage is below `0.75`, the stance is forced to `watch`. Otherwise, scores at or above `+25`
+map to `buy`, scores at or below `-25` map to `sell`, and scores between those thresholds map to
+`watch`. Calibration controls how those labels are shown to readers: validated manifests may show
+formal Buy/Sell/Watch, unvalidated or insufficient manifests show rule-based labels, and failed or
+stale manifests keep the formal stance at Watch while displaying only bias labels such as strong,
+weak, or neutral. A score exactly at a threshold is a borderline signal, not a strong conviction.
 
 ### Weekly Strategic Score
 
-The weekly score uses period-aligned fundamentals and medium-term context:
+The weekly score uses the same factor library and period-aligned fundamentals, weighted toward
+fundamentals and medium-term trend instead of fast daily noise:
 
-| Dimension | Weight |
+| Factor | Weight |
 | --- | ---: |
-| `growth` | 20% |
-| `profitability_cashflow` | 20% |
-| `balance_sheet` | 15% |
-| `valuation` | 15% |
-| `catalysts` | 10% |
-| `medium_trend` | 10% |
-| `macro` | 10% |
+| `mom_12_1` | 12% |
+| `mom_vol_adj` | 6% |
+| `str_reversal` | 2% |
+| `high_52w_prox` | 6% |
+| `trend_dist` | 16% |
+| `rel_strength_63d` | 14% |
+| `low_vol` | 8% |
+| `volume_conf` | 2% |
+| `xs_rank_momentum` | 0% |
+| `quality_gpa` | 16% |
+| `fcf_yield_cont` | 14% |
+| `balance_cont` | 4% |
+| `earnings_surprise_pead` | 0% |
+
+ETFs have no fundamentals, so their weekly coverage ceiling is lower than an equity's -- the same
+`not_applicable` treatment `analytics/fundamental_validation.py` already applies elsewhere.
 
 ### Signal Quality
 
 The internal `confidence` field is shown to readers as signal quality. It is calculated as:
 
 ```text
-min(0.95, coverage * freshness * non-zero signal agreement)
+min(0.9, coverage * strength * reliability * freshness * earnings_dampener * regime_dampener)
 ```
 
-Coverage measures which required inputs are available, freshness penalizes stale market data,
-and agreement measures whether the non-zero dimensions point in the same direction. A value of
-`0.95` means that the available inputs are fresh and internally consistent; it does not mean that
-the ticker has a 95% chance of rising or that the recommendation has a 95% historical hit rate.
+Coverage measures which weighted-in factors are available; strength is how far the weighted signal
+sits from zero; reliability is the empirical hit-rate of that signal's bucket, shrunk toward 0.5 by
+sample size; freshness penalizes stale market data; the earnings dampener discounts confidence when
+a report is due within 3 sessions; and the regime dampener discounts confidence when the score
+fights the broader market regime. A value near `0.9` means the available inputs are strong, fresh,
+and internally consistent -- it does not mean the ticker has a 90% chance of rising or that the
+recommendation has a 90% historical hit rate.
 
 ## Configuration
 
@@ -178,8 +214,7 @@ previous weekly report.
 ```bash
 uv run python scripts/run_weekly.py \
   --use-llm \
-  --llm-provider groq \
-  --llm-model openai/gpt-oss-120b
+  --llm-model gemini-3.5-flash
 ```
 
 ## Email And Scheduling
@@ -190,8 +225,8 @@ not require or process private holdings, quantities, cost basis, market value, o
 
 Email readiness requires complete/fresh watchlist and market-universe data, zero fixture
 evidence, confirmed company-news subjects for directional claims, future-dated catalysts, and
-valid cited Groq synthesis. Failure sends a sanitized data-quality alert instead of investment
-conclusions.
+valid cited synthesis from a live Gemini or Groq provider. Failure sends a sanitized data-quality
+alert instead of investment conclusions.
 
 The email includes a short score guide. `+25` or above is `buy`, `-25` or below is `sell`, and the
 middle range is `watch`; coverage below `75%` forces `watch`. Signal quality describes data
@@ -201,8 +236,9 @@ GitHub Actions runs:
 
 - CI on every pull request and push to `main`: Ruff, formatting, pytest, and sample report.
 - Live daily readiness validation and review email after relevant code/config pushes to `main`,
-  without production state upload. The first content-review stage uses Groq
-  `openai/gpt-oss-20b`; scheduled/manual delivery retains `openai/gpt-oss-120b`.
+  without production state upload. The first content-review stage stays pinned to Groq
+  `openai/gpt-oss-20b`; scheduled/manual delivery defaults to Gemini `gemini-3.5-flash` for
+  full-watchlist coverage, falling back to Groq only if Gemini is unavailable.
 - Daily: Monday-Friday at 08:00 Asia/Taipei.
 - Weekly: Saturday at 09:00 Asia/Taipei.
 
@@ -225,21 +261,21 @@ diagnostic JSON/HTML with deterministic fallback. A required evidence-first repo
 readiness only with the controlled provider-only fallback and renders no AI opinions; other
 fallback reports remain blocked.
 
-Use `scripts/report_status.py` to inspect whether synthesis came from Groq or fallback:
+Use `scripts/report_status.py` to inspect whether synthesis came from a live provider or fallback:
 
 ```bash
 uv run python scripts/report_status.py output/2026-06-09-daily-report.json
 ```
 
-Groq model checks can be run locally with:
+Groq and Gemini model checks can be run locally with:
 
 ```bash
-uv run python scripts/check_groq_models.py
+uv run python scripts/check_llm_models.py
 ```
 
-The scheduled workflow uses `openai/gpt-oss-120b` through Groq free-tier access. Model
-availability remains provider-controlled; `scripts/check_groq_models.py` verifies the current
-key before use.
+The scheduled workflow defaults to Gemini `gemini-3.5-flash` free-tier access for scheduled/manual
+runs and Groq `openai/gpt-oss-20b` for push review. Model availability remains
+provider-controlled; `scripts/check_llm_models.py` verifies whichever key(s) are set before use.
 
 ## Quant Calibration
 

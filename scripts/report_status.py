@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from trading_advisor.reports.status import synthesis_status_line
+from trading_advisor.reports.status import run_telemetry_line, synthesis_status_line
 
 
 def main() -> None:
@@ -16,6 +16,7 @@ def main() -> None:
     if not isinstance(payload, dict):
         raise SystemExit("report JSON must contain an object")
     print(synthesis_status_line(payload))
+    print(run_telemetry_line(payload))
 
 
 if __name__ == "__main__":

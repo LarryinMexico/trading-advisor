@@ -85,12 +85,14 @@ as point-in-time records rather than silently changing the source id used by an 
 - `generated_at`: ISO datetime string
 - `provider`: LLM/provider metadata object
 - `synthesis`: optional local or LLM-generated synthesis object
-- `investment_synthesis`: strict-schema cited Groq second opinion
+- `investment_synthesis`: strict-schema cited qualitative pass (Gemini primary, Groq fallback)
 - `market_overview`: regime, component signals, cross-asset benchmarks, sectors, macro values,
   `session_basis = completed_us_session`, and the ISO `completed_bar_cutoff`
 - `source_catalog`: redacted evidence sources addressable by source id
 - `data_health`: per-provider coverage/freshness diagnostics
-- `quant_calibration_status`: `unvalidated`, `validated`, `failed`, or `insufficient`
+- `quant_calibration_status`: `unvalidated`, `validated`, `failed`, `insufficient`, or `stale`
+  (an expired manifest fails closed to `stale`, treated identically to `failed` -- it never falls
+  back to `unvalidated`, which would let rule-based buy/sell labels through again)
 - `calibration`: deterministic quant model metadata, including `model_version`, `status`, and
   `evaluation_scope`
 - `upcoming_events`: deterministic events dated from `report_date` through the next seven calendar
@@ -106,18 +108,22 @@ derived from existing source metadata for the LLM readiness gate; they do not cr
 persisted fact store.
 
 Evidence-first `investment_synthesis` contains `market_view`, `market_drivers`, `watchlist_view`,
-`focus_tickers`, `catalysts`, and `risk_summary`. Each focus ticker contains up to three analyst
-views plus compact Bull, Bear, and Risk Chair conclusions. Supported role views cite prompt-local
-evidence refs; Python derives their source ids from the evidence index before validation and
-persistence. Python also derives deterministic role facts, the Risk Chair stance, and Quant/AI
-alignment instead of asking the model to repeat those values. The strict provider schema requires
-`risk_note` on every role view; it contains a non-numeric caveat or an empty string when no caveat
-applies. `deterministic_facts` is Python-owned and is not part of the model schema. An
-`insufficient_evidence` view cites no evidence and may use an empty view string.
-The email summary renders these abstentions explicitly so the committee role coverage is visible
-instead of implying that missing roles were never evaluated. Focus cards with no same-symbol role
-support are omitted, while one-role cards are forced to `watch` and marked as weak AI evidence.
-Macro-only Risk Chair evidence is not ticker-specific role support.
+`per_ticker`, `catalysts`, and `risk_summary`. `per_ticker` has one flat entry per watchlist symbol
+(`symbol`, `status`, `qualitative_view`, `thesis`, `bull_points`, `bear_points`, `catalysts`,
+`risk_flags`, `evidence_refs`) instead of the retired three-role-plus-Bull/Bear/Risk-Chair committee
+per ticker. `qualitative_view` is `constructive`/`neutral`/`cautious` -- deliberately not
+buy/sell, since quantitative stance and score never appear in this schema at all. Supported items
+cite prompt-local `evidence_refs`; Python derives their `source_ids` from the evidence index before
+validation and persistence, and separately derives `deterministic_facts` (Python-owned, not part of
+the model schema) instead of asking the model to repeat numeric values it cited.
+An `insufficient_evidence` item cites no evidence, keeps `qualitative_view = neutral`, and leaves
+`bull_points`/`bear_points`/`catalysts`/`risk_flags` empty.
+The email summary renders these abstentions explicitly (a muted one-line note) so missing coverage
+is visible instead of implied. Unlike the old committee design, a ticker is never dropped from the
+section: `_repair_per_ticker_items` guarantees exactly one entry per requested symbol, backfilling
+`insufficient_evidence` placeholders for any symbol the model omitted or whose entry failed repair
+(no same-symbol evidence, evidence that is only `observation_only`, or unsupported valuation/growth
+language).
 
 `synthesis` includes:
 
@@ -150,14 +156,18 @@ Each ticker row must include:
 - `asset_type`: `equity`, `adr`, or `etf`; ETF rows use `fundamental_status = not_applicable`
 - `stance`: `buy`, `hold`, `sell`, or `watch`
 - `horizon`: `swing` or `long-term`
-- `confidence`: internal number between 0 and 0.95, rendered as signal quality rather than a
-  probability of profit
+- `confidence`: internal number between 0 and 0.9, rendered as signal quality rather than a
+  probability of profit. Computed as `coverage * strength * reliability * freshness *
+  earnings_dampener * regime_dampener` (see `analytics/factors.py::composite_confidence`), not the
+  older `coverage * freshness * agreement` formula.
 - `rationale`
 - `evidence`: list of short evidence strings
 - `evidence_sources`: list of source metadata objects
 - `risks`: list of risk strings
 - `source_ids`: list of source ids used for the row
-- `score`, `quant_stance`, `tactical_stance`, and optional strategic fields
+- `score`, `quant_stance`, `tactical_stance`, and optional strategic fields. `score` is
+  `100 * tanh(weighted_mean_standardized_factor_z / 1.5)`; see "How Quant Scores Work" in the
+  project README for the factor list and weight profiles.
 - `signal_label`: display label for the deterministic score. When calibration is `validated`, it
   mirrors `buy`/`sell`/`watch`; when `unvalidated` or `insufficient`, it uses
   `rule_buy`/`rule_sell`/`rule_watch`; when calibration `failed`, it uses
@@ -197,9 +207,11 @@ Observation-condition direction follows the deterministic tactical stance:
   50-day average.
 - `watch`: wait for either boundary to break and then reassess.
 
-SPY does not score or render a self-relative-strength factor. Its remaining tactical weights are
-renormalized before applying the standard stance thresholds. Report tables translate internal
-factor keys such as `relative_strength` into user-facing Traditional Chinese labels.
+SPY does not score or render the `rel_strength_63d` factor (it cannot be relatively-strong or weak
+against itself). Its remaining weights are renormalized, and its coverage denominator excludes
+that factor, before applying the standard stance thresholds. Report tables translate internal
+factor keys such as `rel_strength_63d` into user-facing Traditional Chinese labels
+(`reports/render_email_summary.py::_FACTOR_LABELS`).
 
 Each `evidence_sources` entry includes:
 
@@ -233,10 +245,14 @@ count, walk-forward folds, 5D/20D forward returns, rank IC, ICIR, buy/sell hit r
 score-bucket statistics. `price-regime-only` explicitly means that historical news and filing
 features were not included. A manifest must match the active deterministic model version and its
 `history_end` must be within 90 days of the report date; otherwise reports treat calibration as
-`unvalidated`. A manifest never authorizes trade execution or portfolio simulation.
+`stale` (identical to `failed` -- never `unvalidated`). A manifest never authorizes trade
+execution or portfolio simulation.
 
-`deterministic-quant-v2` manifests are shadow-only calibration research artifacts. Required fields
-include:
+`deterministic-quant-v2` manifests are shadow-only calibration research artifacts. As of the
+factor-library rewrite, v1 and v2 both score off the exact same `analytics/factors.py` functions
+the live report uses (`compute_raw_factor_series` / `standardize_snapshot` / `composite_score`),
+eliminating the earlier mismatch where the backtest hand-rolled a different feature set and scoring
+formula than production. Required fields include:
 
 - `model_version`: `deterministic-quant-v2`
 - `evaluation_scope`: `price-volume-only-shadow`
@@ -244,12 +260,24 @@ include:
 - `live_signal_enabled`: `false`
 - `timing`: signal `close_t`, entry `next_session_open`, 5D/20D close outcomes, and both absolute
   and SPY-excess return types
-- `factors`: price/volume factor names used by the fold scorer
+- `factors`: the full `analytics.factors.FACTOR_NAMES` list. Fundamental and event factors are
+  listed but currently always score `None` in the backtest too (no point-in-time fundamentals or
+  earnings-surprise history feeds calibration yet, mirroring the live report's gap); coverage and
+  the weight fit honestly reflect that rather than pretending those factors contributed
+- `weights`: the last fold's IC-fitted weights, frozen as what production would use if promoted
+  out of shadow mode
 - `folds[].feature_weights`, `folds[].weight_fit_window`, `folds[].thresholds`, and
   `folds[].thresholds_from`
 - `metrics`: rank IC, score buckets, positive spread share, and 0/10/25 bps cost sensitivity
-- `gates.failure_reasons`: strict validation failures that keep the model out of live reports
+- `gates.failure_reasons`: strict validation failures that keep the model out of live reports,
+  including `confidence_not_monotonic_with_hit_rate` -- a strength-quintile proxy check that a
+  stronger signal actually hits more often, since true per-observation confidence would be
+  circular to compute during calibration itself
 
 Scheduled report commands continue to expect `deterministic-quant-v1`; v2 manifests should be
 written to a separate ignored artifact path and must not be passed as the live
-`--calibration-manifest`.
+`--calibration-manifest`. Promoting v2 to live is a deployment step -- regenerate a v2 manifest
+against backfilled `calibration_universe.yml` history, confirm the gates pass, then update
+`analytics/calibration.py::load_calibration_status`'s default `expected_model_version` and the
+pipeline call sites together; flipping the default alone with no v2 artifact on disk would make
+every scheduled run raise instead of gracefully reporting `unvalidated`/`stale`.

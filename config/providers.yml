@@ -1,18 +1,30 @@
 live_api_enabled: false
-default_llm_provider: gemini
+default_llm_provider: groq
 providers:
-  # Primary: Gemini free tier gives enough context to analyze the full
-  # watchlist instead of Groq's single-focus-ticker squeeze (see
-  # llm/investment_synthesis.py and llm/budget.py). requests_per_minute and
-  # tokens_per_minute_budget are free-tier limits as last verified in 2026-07
-  # for gemini-3.5-flash; Google changes both the limits AND which model
-  # names are even callable without notice (gemini-2.5-flash/-flash-lite were
-  # retired for new API keys shortly after this project started using them --
-  # run `scripts/check_llm_models.py --provider gemini` if requests start
-  # 404ing, then re-verify limits at
-  # https://ai.google.dev/gemini-api/docs/rate-limits and adjust here. These
-  # limits are shared by both models tried under this provider (primary
-  # gemini-3.5-flash, fallback gemini-3.1-flash-lite -- see
+  # Gemini was the default until 2026-08-10, chosen because batching let one
+  # run cover the whole watchlist instead of Groq's single-focus-ticker
+  # squeeze. Two independent free-tier limits closed that door together:
+  #   - the structured-output schema validator now rejects per_ticker
+  #     maxItems >= 2 with a bare 400 (see GEMINI_BATCH_SIZE_TARGET), forcing
+  #     one request per symbol, i.e. 16 for this watchlist; and
+  #   - generate_content_free_tier_requests is capped at 20 per DAY, so a
+  #     single daily run all but exhausts the quota and anything after it
+  #     (a re-run, the weekly) 429s partway and silently drops coverage.
+  # Groq is therefore the default now: one tight request, one focus ticker,
+  # but reliable and not rationed per day. Re-evaluate if the maxItems ceiling
+  # loosens again or the account stops being free-tier -- Gemini's batching is
+  # still the better shape when its quota can actually pay for it.
+  #
+  # requests_per_minute and tokens_per_minute_budget below are free-tier limits
+  # as last verified in 2026-07 for gemini-3.5-flash; note they do NOT capture
+  # the per-day request cap, which is what actually bites. Google changes both
+  # the limits AND which model names are even callable without notice
+  # (gemini-2.5-flash/-flash-lite were retired for new API keys shortly after
+  # this project started using them -- run
+  # `scripts/check_llm_models.py --provider gemini` if requests start 404ing,
+  # then re-verify limits at https://ai.google.dev/gemini-api/docs/rate-limits
+  # and adjust here. These limits are shared by both models tried under this
+  # provider (primary gemini-3.5-flash, fallback gemini-3.1-flash-lite -- see
   # llm/investment_synthesis.py's model fallback chain): flash-lite's real
   # limits are looser, so using flash's more conservative numbers for both
   # is a safe under-estimate, not a violation.
@@ -21,8 +33,9 @@ providers:
     max_requests_per_run: 0
     requests_per_minute: 10
     tokens_per_minute_budget: 250000
-  # Final fallback if Gemini is unavailable entirely: the original tight
-  # single-request, single-focus-ticker path.
+  # Primary: one request, top-ranked ticker only. The remaining symbols get
+  # insufficient-evidence placeholders via the repair layer rather than being
+  # dropped from the report.
   groq:
     api_key_env: GROQ_API_KEY
     base_url: https://api.groq.com/openai/v1

@@ -3,8 +3,9 @@
 Local-first decision-support research system for a user-defined US stock watchlist.
 
 Phase 9 builds an evidence-first daily and weekly research workflow with deterministic market
-analytics, cited Gemini synthesis (Groq single-ticker fallback), watchlist-wide risk analysis, and
-scheduled Gmail delivery. It does not use OpenAI API keys, Codex Automation, broker APIs, or paid
+analytics, cited Groq synthesis (Gemini batching is configurable but not free-tier viable),
+watchlist-wide risk analysis, and scheduled Gmail delivery. It does not use OpenAI API keys,
+Codex Automation, broker APIs, or paid
 infrastructure.
 
 ## Scope
@@ -35,8 +36,8 @@ uv run pytest -q
 uv run ruff check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python scripts/check_live_sources.py --all
-uv run python scripts/run_daily.py --use-live-data --use-llm --llm-model gemini-3.5-flash
-uv run python scripts/run_weekly.py --use-llm --llm-model gemini-3.5-flash
+uv run python scripts/run_daily.py --use-live-data --use-llm --llm-model openai/gpt-oss-120b
+uv run python scripts/run_weekly.py --use-llm --llm-model openai/gpt-oss-120b
 ```
 
 Report commands write redacted JSON and HTML diagnostics to `output/`. Fixtures are loaded only
@@ -50,12 +51,11 @@ and source quality.
 Repeated sources are deduplicated before rendering, and weak market context can be filtered by
 score threshold.
 Live report JSON includes deterministic market regime, technical metrics, aligned fundamentals,
-quant scores, source catalog, provider health, and strict-schema qualitative synthesis (Gemini by
-default, Groq as fallback). The model may add a qualitative second opinion per ticker
+quant scores, source catalog, provider health, and strict-schema qualitative synthesis (Groq by
+default since 2026-08-10). The model may add a qualitative second opinion per ticker
 (`constructive`/`neutral`/`cautious`, never buy/sell) but cannot change quant scores, quant
-stances, source attribution, or market data. Gemini requests batch across the full watchlist so
-every configured ticker gets a real write-up; if Gemini is unavailable, the Groq fallback reverts
-to a single highest-priority, best-supported ticker, and the rest of the watchlist is shown with an
+stances, source attribution, or market data. Groq analyses a single highest-priority,
+best-supported ticker per run, and the rest of the watchlist is shown with an
 explicit "insufficient evidence" note rather than being silently omitted. All configured tickers
 remain in the deterministic table either way.
 
@@ -214,7 +214,7 @@ previous weekly report.
 ```bash
 uv run python scripts/run_weekly.py \
   --use-llm \
-  --llm-model gemini-3.5-flash
+  --llm-model openai/gpt-oss-120b
 ```
 
 ## Email And Scheduling
@@ -225,7 +225,7 @@ not require or process private holdings, quantities, cost basis, market value, o
 
 Email readiness requires complete/fresh watchlist and market-universe data, zero fixture
 evidence, confirmed company-news subjects for directional claims, future-dated catalysts, and
-valid cited synthesis from a live Gemini or Groq provider. Failure sends a sanitized data-quality
+valid cited synthesis from a live Groq or Gemini provider. Failure sends a sanitized data-quality
 alert instead of investment conclusions.
 
 The email includes a short score guide. `+25` or above is `buy`, `-25` or below is `sell`, and the
@@ -237,8 +237,7 @@ GitHub Actions runs:
 - CI on every pull request and push to `main`: Ruff, formatting, pytest, and sample report.
 - Live daily readiness validation and review email after relevant code/config pushes to `main`,
   without production state upload. The first content-review stage stays pinned to Groq
-  `openai/gpt-oss-20b`; scheduled/manual delivery defaults to Gemini `gemini-3.5-flash` for
-  full-watchlist coverage, falling back to Groq only if Gemini is unavailable.
+  `openai/gpt-oss-20b`; scheduled/manual delivery defaults to Groq `openai/gpt-oss-120b`.
 - Daily: Monday-Friday at 08:00 Asia/Taipei.
 - Weekly: Saturday at 09:00 Asia/Taipei.
 
@@ -273,8 +272,10 @@ Groq and Gemini model checks can be run locally with:
 uv run python scripts/check_llm_models.py
 ```
 
-The scheduled workflow defaults to Gemini `gemini-3.5-flash` free-tier access for scheduled/manual
-runs and Groq `openai/gpt-oss-20b` for push review. Model availability remains
+The scheduled workflow defaults to Groq `openai/gpt-oss-120b` for scheduled/manual runs and Groq
+`openai/gpt-oss-20b` for push review. Gemini remains configurable but its free tier caps
+`generate_content` at 20 requests per day while only accepting one ticker per request, so it
+cannot cover the watchlist -- see `config/providers.yml`. Model availability remains
 provider-controlled; `scripts/check_llm_models.py` verifies whichever key(s) are set before use.
 
 ## Quant Calibration

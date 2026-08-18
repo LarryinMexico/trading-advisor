@@ -42,7 +42,7 @@ def test_config_loaders_keep_live_api_disabled_by_default() -> None:
     watchlist = load_watchlist(ROOT / "config/watchlist.yml")
 
     assert providers.live_api_enabled is False
-    assert providers.default_llm_provider == "gemini"
+    assert providers.default_llm_provider == "groq"
     assert providers.providers["groq"].max_requests_per_run == 0
     assert report.output_dir == "output"
     assert watchlist.tickers

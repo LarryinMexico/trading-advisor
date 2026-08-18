@@ -12,15 +12,16 @@ uv run ruff format --check .
 uv run python -m trading_advisor.pipelines.sample_report
 uv run python scripts/check_live_sources.py --all
 uv run python scripts/run_daily.py --use-live-data --use-llm \
-  --llm-model gemini-3.5-flash
+  --llm-model openai/gpt-oss-120b
 uv run python scripts/run_weekly.py --use-llm \
-  --llm-model gemini-3.5-flash
+  --llm-model openai/gpt-oss-120b
 ```
 
-`--llm-provider` defaults to `config/providers.yml`'s `default_llm_provider` (currently `gemini`),
-so it can be omitted for the normal Gemini path; pass `--llm-provider groq --llm-model
-openai/gpt-oss-120b` to force the single-ticker Groq fallback path explicitly (for example, when
-`GEMINI_API_KEY` is not set locally).
+`--llm-provider` defaults to `config/providers.yml`'s `default_llm_provider` (currently `groq`),
+so it can be omitted for the normal path; the model must belong to whichever provider ends up
+selected. Pass `--llm-provider gemini --llm-model gemini-3.5-flash` to force Gemini — note its
+free tier caps generate_content at 20 requests per day and rejects batches larger than one
+ticker, so a full-watchlist run does not fit (see `config/providers.yml`'s comment).
 
 ## Optional live data
 
@@ -51,13 +52,28 @@ SEC fixture-backed tests can run without live network access.
 ## Weekly report
 
 Run daily ingestion during the week to accumulate SQLite source items. Weekly generation reads
-the latest seven calendar days from SQLite and does not call live data providers:
+the latest seven calendar days from SQLite and calls no live data provider by default:
 
 ```bash
 uv run python scripts/run_weekly.py \
   --report-date 2026-06-25 \
   --use-llm \
-  --llm-model gemini-3.5-flash
+  --llm-model openai/gpt-oss-120b
+```
+
+`--refresh-stale-fundamentals` is the one exception, and the only network access the weekly run
+performs. It re-fetches SEC fundamentals for watchlist symbols whose stored snapshot fails
+validation (missing, stale or invalid), inside the usual `MAX_SEC_REQUESTS_PER_RUN` budget, and
+reports the attempt/repair counts as report warnings. Without it the weekly report can only ever be
+as good as the last daily run: a symbol whose SEC refresh failed keeps the readiness gate closed
+with no route to recovery, which is why the scheduled workflow passes the flag:
+
+```bash
+uv run python scripts/run_weekly.py \
+  --report-date 2026-06-25 \
+  --use-llm \
+  --refresh-stale-fundamentals \
+  --llm-model openai/gpt-oss-120b
 ```
 
 ## Optional LLM synthesis
@@ -84,17 +100,18 @@ Provider examples:
 ```bash
 GROQ_API_KEY=...
 GEMINI_API_KEY=...
-LLM_MODEL_REPORT=gemini-3.5-flash
+LLM_MODEL_REPORT=openai/gpt-oss-120b
 ALLOW_LIVE_API=true
 MAX_LLM_REQUESTS_PER_RUN=1
 ```
 
 `MAX_LLM_REQUESTS_PER_RUN` caps retry attempts *per batch request*, not the total number of HTTP
-calls in a run. Gemini requests are split into as many batches as `llm/budget.py::plan_batches`
-estimates fit under `config/providers.yml`'s `tokens_per_minute_budget`, so a full 16-ticker
-watchlist run typically issues more than one Gemini call even at `MAX_LLM_REQUESTS_PER_RUN=1`; the
-env var only bounds how many times *each* batch retries a contract-validation failure before giving
-up. Groq never batches (one ticker per run), so this distinction does not apply there.
+calls in a run. Groq (the current default) never batches -- one ticker per run -- so the
+distinction does not apply there. It matters for Gemini: its requests are split into batches by
+`llm/budget.py::plan_batches`, capped by `GEMINI_BATCH_SIZE_TARGET` (currently 1, a schema limit
+rather than a token one), so a 16-ticker watchlist issues 16 calls regardless of
+`MAX_LLM_REQUESTS_PER_RUN=1` -- which does not fit in the free tier's 20-per-day
+`generate_content` quota alongside anything else that day.
 
 The actual free-tier `requests_per_minute`/`tokens_per_minute_budget` numbers live only in
 `config/providers.yml`'s `gemini` block (with a comment pointing at Google's current rate-limit
@@ -156,12 +173,12 @@ Send a local daily or weekly report:
 uv run python scripts/run_daily.py \
   --use-live-data \
   --use-llm \
-  --llm-model gemini-3.5-flash \
+  --llm-model openai/gpt-oss-120b \
   --send-email
 
 uv run python scripts/run_weekly.py \
   --use-llm \
-  --llm-model gemini-3.5-flash \
+  --llm-model openai/gpt-oss-120b \
   --send-email
 ```
 
@@ -180,9 +197,9 @@ failed production gate sends a sanitized data-quality email and exits nonzero.
 - Automatic live daily generation, readiness validation, and review email after relevant pushes
   to `main`.
 - Push review runs stay pinned to Groq `openai/gpt-oss-20b` during the first content-validation
-  stage and do not publish SQLite/calibration state artifacts. Scheduled/manual runs use Gemini
-  `gemini-3.5-flash` (the `config/providers.yml` default) for full-watchlist qualitative coverage,
-  falling back to Groq only if Gemini is unavailable or exhausts its retry budget.
+  stage and do not publish SQLite/calibration state artifacts. Scheduled/manual runs use Groq
+  `openai/gpt-oss-120b` (the `config/providers.yml` default since 2026-08-10), which analyses the
+  top-ranked ticker in one request; the rest of the watchlist gets insufficient-evidence rows.
 - SQLite state retention for 30 days (`trading-advisor-state`, restored automatically at the
   start of the next scheduled/manual run).
 - A separate gzip-compressed `data/app.db` snapshot (`trading-advisor-db-snapshot`) retained for

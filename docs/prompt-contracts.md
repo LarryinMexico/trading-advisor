@@ -108,6 +108,14 @@ response contains exactly:
   and `bear_points` (≤2 short strings each), `catalysts` (≤2 `{date, title}` objects, no
   independent evidence — they ride on the item's own citations), `risk_flags` (≤2 short
   strings), and `evidence_refs` (Python derives `source_ids` from these, never the reverse)
+- Every free-text field must be Traditional Chinese, `catalysts[].title` included, even when the
+  underlying source headline is English. This is stated explicitly in the prompt rather than left
+  to the general Chinese-output instruction because it is not a cosmetic requirement: a
+  non-Chinese `title` fails `_validate_per_ticker_catalysts` and discards the **entire**
+  `per_ticker` item, thesis and points included (unlike top-level `catalysts`, where
+  `_drop_invalid_catalysts` drops only the offending entry). Observed live on 2026-08-11 with
+  `openai/gpt-oss-120b`, which copied `CRWV earnings scheduled` verbatim and lost an otherwise
+  valid write-up.
 - `catalysts`: at most two dated cited events (top-level, market-wide)
 - `risk_summary`: at most two cited risks
 

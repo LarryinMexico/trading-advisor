@@ -3,9 +3,12 @@ import json
 import pytest
 
 from trading_advisor.llm.investment_synthesis import (
+    GEMINI_BATCH_SIZE_TARGET,
     GROQ_FOCUS_TICKER_LIMIT,
+    INCOMPLETE_BATCH_KEY,
     INVESTMENT_SYNTHESIS_SCHEMA,
     PER_TICKER_MAX_ITEMS,
+    _validate_per_ticker_catalysts,
     add_investment_synthesis_to_payload,
     build_evidence_index,
     build_investment_prompt,
@@ -207,6 +210,44 @@ def test_investment_prompt_encourages_two_distinct_angle_bull_and_bear_points() 
     assert "distinct angle" in prompt
     assert "never two rewordings of the same fact" in prompt
     assert "Apply the same distinct-angle rule to risk_flags" in prompt
+
+
+def test_investment_prompt_spells_out_the_traditional_chinese_catalyst_title_rule() -> None:
+    """A non-Chinese catalyst title costs the whole per_ticker item, not just the catalyst.
+
+    `_validate_per_ticker_catalysts` raises rather than dropping the entry the
+    way `_drop_invalid_catalysts` does for top-level catalysts, so the prompt has
+    to name the field and the consequence -- the general 以繁體中文輸出 line did
+    not stop gpt-oss-120b copying an English source headline verbatim.
+    """
+    prompt = build_investment_prompt(_role_supported_payload())
+
+    assert "catalysts[].title" in prompt
+    assert "整筆 per_ticker 會被判定為證據不足" in prompt
+    # The date format must survive the Chinese-only rule.
+    assert "YYYY-MM-DD" in prompt
+
+
+def test_per_ticker_item_with_an_english_catalyst_title_is_still_discarded() -> None:
+    """Pins the behaviour the prompt rule exists to avoid, so it cannot regress silently.
+
+    If this ever starts passing, the validation semantics changed and the prompt
+    text plus docs/prompt-contracts.md should be revisited together.
+    """
+    item = {
+        "symbol": "CRWV",
+        "status": "supported",
+        "qualitative_view": "neutral",
+        "thesis": "近期技術面表現強勁，短期前景仍具不確定性。",
+        "bull_points": ["技術面二十日回報相對大盤強勢。"],
+        "bear_points": ["即將公布財報，可能引發波動。"],
+        "risk_flags": [],
+        "catalysts": [{"date": "2026-08-11", "title": "CRWV earnings scheduled"}],
+        "evidence_refs": ["technical:CRWV:return_20d"],
+    }
+
+    with pytest.raises(ValueError, match="Traditional Chinese"):
+        _validate_per_ticker_catalysts(item["catalysts"])
 
 
 def test_prompt_reserves_ticker_evidence_when_macro_crowded() -> None:
@@ -1419,8 +1460,11 @@ def test_gemini_batches_cap_at_the_empirical_schema_limit_not_the_token_budget(
     assert synthesis["provider"]["fallback_reason"] is None
     assert len(synthesis["per_ticker"]) == len(symbols)
     assert batch_sizes, "expected at least one batched request"
-    assert all(size <= 2 for size in batch_sizes)
-    assert len(batch_sizes) > 1, "5 symbols at a target of 2 must span more than one batch"
+    # Compare against the constant rather than a literal: the ceiling has moved
+    # once already (2 -> 1 on 2026-08-10) and a hardcoded bound would keep
+    # passing after someone raised the target back above what Gemini accepts.
+    assert all(size <= GEMINI_BATCH_SIZE_TARGET for size in batch_sizes)
+    assert len(batch_sizes) > 1, "5 symbols must span more than one batch at any supported target"
 
 
 def test_gemini_batch_failure_falls_back_without_partial_synthesis(monkeypatch) -> None:
@@ -1445,6 +1489,51 @@ def test_gemini_batch_failure_falls_back_without_partial_synthesis(monkeypatch) 
     synthesis = payload["investment_synthesis"]
     assert synthesis["provider"]["live_api_enabled"] is False
     assert "rate limited" in synthesis["provider"]["fallback_reason"]
+
+
+def test_batch_failure_after_the_first_batch_warns_about_the_lost_coverage(monkeypatch) -> None:
+    """A mid-run batch failure degrades coverage; it must not do so silently.
+
+    Once batch 0 has produced market sections the run returns "success" with
+    fallback_reason None, so nothing in the provider block records that the rest
+    of the watchlist never reached the model -- observed live on 2026-08-10,
+    where Gemini's 20-requests-per-day cap cut a 16-symbol run off after three
+    batches and 13 symbols quietly became placeholder rows.
+    """
+    symbols = ["AAPL", "MSFT", "NVDA"]
+    seen: list[str] = []
+
+    def fake_request(provider, *, prompt, model, json_schema):
+        packet = json.loads(prompt.split("\n\n", 1)[1])
+        symbol = packet["tickers"][0]["s"]
+        seen.append(symbol)
+        if len(seen) > 1:
+            raise ProviderCallError("429 quota exceeded")
+        return json.dumps(_gemini_batch_response(symbol), ensure_ascii=False)
+
+    monkeypatch.setattr(
+        "trading_advisor.llm.investment_synthesis.request_synthesis_text",
+        fake_request,
+    )
+    payload = _multi_ticker_payload(symbols)
+
+    add_investment_synthesis_to_payload(
+        payload,
+        provider_config=_gemini_provider_config(tokens_per_minute_budget=10_000_000),
+        use_live_llm=True,
+        provider_name="gemini",
+        model="gemini-3.5-flash",
+        sleep=lambda _seconds: None,
+    )
+
+    synthesis = payload["investment_synthesis"]
+    assert len(synthesis["per_ticker"]) == len(symbols)
+    warning = next(w for w in payload["warnings"] if "質化分析批次中途失敗" in w)
+    assert "429 quota exceeded" in warning
+    for symbol in symbols[1:]:
+        assert symbol in warning
+    # The handoff key is internal plumbing and must never reach the payload.
+    assert INCOMPLETE_BATCH_KEY not in synthesis
 
 
 def test_gemini_failure_automatically_falls_back_to_groq_when_configured(monkeypatch) -> None:

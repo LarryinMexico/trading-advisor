@@ -45,17 +45,21 @@ def test_docs_never_hardcode_a_stale_watchlist_ticker_count() -> None:
 
 
 def test_docs_agree_with_the_configured_default_llm_provider() -> None:
-    """Guards against exactly the drift this session found: the workflow and
+    """Guards against docs and config drifting apart on which provider runs by default.
 
-    docs described a Groq-only pipeline for a full run after
-    config/providers.yml's default_llm_provider had already moved to Gemini.
+    The default has moved in both directions -- Groq -> Gemini when batching
+    promised full-watchlist coverage, then back to Groq on 2026-08-10 when
+    Gemini's free tier turned out to cap generate_content at 20 requests a day.
+    Both provider names must stay documented either way, since the fallback
+    chain still involves both.
     """
     default_provider = load_provider_config(ROOT / "config/providers.yml").default_llm_provider
-    assert default_provider == "gemini"
+    assert default_provider == "groq"
 
     for doc_path in (ROOT / "README.md", ROOT / "docs/architecture.md", ROOT / "docs/ops.md"):
-        text = doc_path.read_text(encoding="utf-8")
-        assert "gemini" in text.lower(), f"{doc_path.name} never mentions the default provider"
+        text = doc_path.read_text(encoding="utf-8").lower()
+        for provider in ("groq", "gemini"):
+            assert provider in text, f"{doc_path.name} never mentions {provider}"
 
 
 def test_docs_describe_the_current_per_ticker_synthesis_schema() -> None:

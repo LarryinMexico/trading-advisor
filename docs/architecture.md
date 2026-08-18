@@ -34,12 +34,14 @@ position sizing, portfolio allocation, broker integration, or autonomous rebalan
 Offline fixture tests require no external APIs. Live reports use only explicitly enabled,
 configurable free-tier or official sources. Per-provider request/credit budgets prevent runaway
 usage. Groq, Gemini, and Ollama remain configurable. Scheduled/manual evidence-first reports
-default to Gemini (`gemini-3.5-flash`), batched across the full watchlist via `llm/budget.py`'s
-token/request-rate planner; if a Gemini request attempt fails outright (provider error or
-exhausted retry budget) and Groq is configured, `add_investment_synthesis_to_payload`
-automatically retries against a single tight Groq `openai/gpt-oss-120b` request scoped to the
-top-ranked ticker, rather than giving up to a no-synthesis fallback. This only triggers on a
-runtime failure; a Gemini disabled in config is never attempted and does not auto-fall-back. Push
+default to Groq (`openai/gpt-oss-120b`), one tight request scoped to the top-ranked ticker. Gemini
+(`gemini-3.5-flash`) was the default until 2026-08-10 for its full-watchlist batching, but its
+free tier now caps `generate_content` at 20 requests per day while rejecting batches larger than
+one ticker, which makes watchlist-wide coverage unaffordable there — see `config/providers.yml`.
+When a run does select Gemini and a request attempt fails outright (provider error or exhausted
+retry budget) and Groq is configured, `add_investment_synthesis_to_payload` automatically retries
+against Groq rather than giving up to a no-synthesis fallback. This only triggers on a runtime
+failure; a Gemini disabled in config is never attempted and does not auto-fall-back. Push
 review uses `openai/gpt-oss-20b` and may retry one model-contract failure; provider failures are
 not retried.
 
@@ -70,7 +72,13 @@ Per-ticker output is flat, not role-based: `per_ticker` holds one qualitative wr
 `bear_points`, `catalysts`, `risk_flags`, all backed by one shared `evidence_refs` list), replacing
 the old three-role-plus-bull/bear/risk-chair committee per ticker. Gemini requests batch across the
 whole watchlist (`llm/budget.py::plan_batches`), each batch getting a source budget and source-text
-length scaled to how many tickers are in scope; the Groq fallback keeps the original tight
+length scaled to how many tickers are in scope. Batch size is capped by
+`GEMINI_BATCH_SIZE_TARGET`, a measured limit on Gemini's structured-output schema rather than a
+token-budget figure; it is currently 1, so "batched" presently means one request per symbol and
+the free tier's 20-per-day `generate_content` quota — not its token budget — is the binding
+constraint on a full-watchlist run. A batch failing partway leaves the remaining symbols on
+insufficient-evidence rows and raises a warning naming them, since the run otherwise reports
+success. The Groq default keeps the original tight
 single-ticker selection (one ticker with at least two same-symbol support categories) so the
 complete response stays inside Groq's free-tier TPM limit. Selected source ids bound the
 model-visible market packet, evidence index, and parser in every case. Python derives source ids
@@ -128,8 +136,16 @@ provenance.
 ## Weekly flow
 
 The weekly pipeline reads source items already accumulated in SQLite for the report date and
-preceding six calendar days. It does not call external providers. It compares each ticker stance
-with the latest earlier weekly report stored in SQLite, then renders JSON and HTML.
+preceding six calendar days. It compares each ticker stance with the latest earlier weekly report
+stored in SQLite, then renders JSON and HTML.
+
+The one external call it can make is `--refresh-stale-fundamentals`: a SEC-only retry, restricted
+to watchlist symbols whose stored fundamental snapshot fails validation, sharing the daily run's
+`MAX_SEC_REQUESTS_PER_RUN` budget. This exists because the weekly readiness gate requires 80% valid
+fundamental coverage while the weekly run consumed only what daily runs had already written — a
+symbol whose SEC refresh failed blocked the weekly email indefinitely and no later weekly run could
+repair it. Failures degrade to report warnings; the readiness gate still decides whether the result
+is sendable.
 Daily Strategic context may reuse a stored weekly payload only after that payload passes the same
 email-readiness contract. A failed, incomplete, or stale weekly artifact is omitted rather than
 being presented as an accepted Strategic signal.
@@ -193,7 +209,9 @@ that needs `--db-path`.
 Daily reports may retain missing, stale, or invalid fundamental metadata as diagnostics only when
 the report builder has quarantined its metrics and excluded its source from ticker evidence. Email
 readiness recomputes the status and rejects mismatches or leaked metrics. Weekly reports additionally
-require at least 80% valid fundamental coverage across applicable equity and ADR rows.
+require at least 80% valid fundamental coverage across applicable equity and ADR rows; a failure
+carries per-symbol detail (status, period end, issues) into the data-quality alert email so the
+blocked send is diagnosable without inspecting SQLite by hand.
 
 The delivery path does not accept holdings, quantities, cost basis, market value, or P&L. A
 critical readiness failure sends a sanitized data-quality email without stances or investment

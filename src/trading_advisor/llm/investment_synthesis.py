@@ -40,17 +40,35 @@ SHORT_TEXT_MAX_LENGTH = 80
 NARRATIVE = {"type": "string", "maxLength": NARRATIVE_MAX_LENGTH}
 SHORT_TEXT = {"type": "string", "maxLength": SHORT_TEXT_MAX_LENGTH}
 PER_TICKER_MAX_ITEMS = 20
+# Internal handoff from _attempt_synthesis to add_investment_synthesis_to_payload,
+# stripped before the synthesis reaches the payload. It cannot be a plain return
+# value because a Gemini attempt that is later discarded in favour of Groq must
+# not leave its warning behind.
+INCOMPLETE_BATCH_KEY = "_incomplete_batch"
 # Groq's free tier is too tight for full-watchlist evidence; the fallback
 # path keeps the original single-ticker squeeze rather than spreading a
 # small context budget across every symbol.
 GROQ_FOCUS_TICKER_LIMIT = 1
 # See the comment at the plan_batches() call site: Gemini's structured-output
 # schema validator rejects a per_ticker array sized for a large batch with a
-# bare 400, independent of token budget. Confirmed live: maxItems=2 -> 200 OK,
-# maxItems=3 -> 400 (2026-07-26 workflow_dispatch run), maxItems=8/20 -> 400.
-# 2 is the only value confirmed to work; treat it as the ceiling until a wider
-# value is re-verified, not just a conservative guess.
-GEMINI_BATCH_SIZE_TARGET = 2
+# bare 400 INVALID_ARGUMENT, independent of token budget.
+#
+# This ceiling is not stable across time -- Google has tightened it at least
+# once. 2026-07-26: maxItems=2 -> 200, maxItems=3/8/20 -> 400. 2026-08-10:
+# maxItems=1 -> 200, maxItems=2/3/4 -> 400, so every live run was 400ing and
+# silently falling back to Groq. That second round was isolated by holding the
+# request constant and changing only per_ticker.maxItems: with the prompt cut
+# to a single character maxItems=1 still passed and maxItems=2 still failed,
+# and with responseSchema removed a two-ticker batch passed at full prompt
+# length -- so it is the schema bound, not prompt size or token budget.
+# Trimming the per_ticker item from 9 properties to 6 did not buy back
+# maxItems=2 either.
+#
+# 1 is the only value confirmed to work today. Do not raise it on the strength
+# of a passing test suite: mocked tests cannot see this failure. Re-verify
+# against a real generateContent call (the bisection above takes ~6 requests of
+# free-tier quota) before changing it.
+GEMINI_BATCH_SIZE_TARGET = 1
 EVENT_CLAIM_TERMS = {
     "approval",
     "contract",
@@ -644,8 +662,17 @@ def build_investment_prompt(
         "Valuation, dividend, and growth adjectives require numeric evidence with a comparator. "
         "Quantitative stance and score are Python-owned and immutable; qualitative_view is an "
         "independent second opinion and is never buy/sell. "
-        "Every per_ticker item must cite evidence for its own symbol; SPY or macro context alone "
-        "never supports a ticker write-up. Python derives source_ids from evidence_refs. Every "
+        # "alone" used to be the whole rule here, which reads as "macro is fine
+        # as a supplement". It is not: _validate_claim_entry's `mixed` claim type
+        # excludes macro sources outright, so a single macro:* ref alongside
+        # perfectly good same-symbol evidence discards the entire item. Observed
+        # live on 2026-08-11 with gpt-oss-120b citing macro:VIXCLS:change in a
+        # CRWV write-up.
+        "Every per_ticker item must cite evidence for its own symbol, and must cite nothing else: "
+        "macro:* refs are rejected outright inside per_ticker (not merely insufficient on their "
+        "own), and so is evidence belonging to another symbol, including SPY. Keep macro and "
+        "market-wide context in market_view and market_drivers instead. "
+        "Python derives source_ids from evidence_refs. Every "
         "AI claim, including watchlist_view and risk_summary, must use evidence_refs and must "
         "never output source_ids. "
         f"per_ticker must include exactly one entry for every symbol in {ticker_symbols}, no "
@@ -660,6 +687,17 @@ def build_investment_prompt(
         "never two rewordings of the same fact. Apply the same distinct-angle rule to "
         "risk_flags. Only fall back to fewer items when the evidence genuinely does not "
         "support a second distinct point. "
+        # Observed live on 2026-08-11: gpt-oss-120b copied an English source
+        # headline into catalysts[].title ("CRWV earnings scheduled") while
+        # writing every other field in Chinese, and _validate_per_ticker_catalysts
+        # discarded the entire per_ticker row -- thesis, bull_points and
+        # bear_points included. The general 以繁體中文輸出 instruction above was
+        # not enough for a field whose evidence is an English headline, so the
+        # rule is restated for that field with its consequence attached.
+        "每一個自由文字欄位都必須是繁體中文，catalysts[].title 也不例外："
+        "即使該事件的來源標題是英文，也要改寫成繁中（例如 CRWV earnings scheduled "
+        "→ CRWV 財報公佈）。title 只要出現非繁中內容，整筆 per_ticker 會被判定為證據不足"
+        "而丟棄，thesis 與多空點一併失效。日期欄位維持 YYYY-MM-DD。 "
         "Never provide 下單、部位大小、資產配置, broker, or automation instructions. "
         "Ticker keys s/q/v/c mean symbol, quant stance, score, and signal quality. "
         "Evidence metric returns, margins, and yields are percentages. Relative strength means "
@@ -761,6 +799,15 @@ def add_investment_synthesis_to_payload(
         payload["synthesis"] = fallback
         return
 
+    incomplete = synthesis.pop(INCOMPLETE_BATCH_KEY, None)
+    if isinstance(incomplete, dict):
+        uncovered = incomplete.get("uncovered_symbols") or []
+        payload["warnings"] = [
+            *payload.get("warnings", []),
+            f"質化分析批次中途失敗，{len(uncovered)} 檔未取得模型分析"
+            f"（{'、'.join(str(symbol) for symbol in uncovered)}）：{incomplete.get('reason')}",
+        ]
+
     payload["investment_synthesis"] = synthesis
     payload["synthesis"] = synthesis
 
@@ -785,16 +832,14 @@ def _attempt_synthesis(
             item_text=lambda symbol: _ticker_prompt_text(payload, symbol),
             shared_text=_shared_prompt_text(payload),
             tokens_per_minute_budget=tokens_per_minute_budget,
-            # plan_batches' own default (8) was empirically confirmed to make
-            # Gemini's structured-output validator reject the request with a
-            # bare 400 INVALID_ARGUMENT (maxItems=2 on the per_ticker array
-            # passed; maxItems=8 and maxItems=20 both failed) -- this is a
-            # complexity limit on the schema, not a token-budget problem, so
-            # plan_batches' token accounting can't catch it on its own.
-            # GEMINI_BATCH_SIZE_TARGET is a conservative guess from limited
-            # testing (ran out of free-tier quota mid-bisection); narrow it
-            # further, or re-verify it's still needed at all, if requests
-            # start 400ing again.
+            # plan_batches' own default (8) makes Gemini's structured-output
+            # validator reject the request with a bare 400 INVALID_ARGUMENT.
+            # The bound is on per_ticker's maxItems, i.e. on schema complexity
+            # rather than tokens, so plan_batches' token accounting cannot see
+            # it -- hence the explicit cap. See GEMINI_BATCH_SIZE_TARGET for
+            # the measured ceiling and how to re-measure it; note that a batch
+            # of 1 means one request per watchlist symbol, which is what the
+            # provider's requests_per_minute budget has to absorb.
             batch_size_target=GEMINI_BATCH_SIZE_TARGET,
         )
     else:
@@ -838,15 +883,27 @@ def _attempt_synthesis(
     if market_sections is None:
         return None, (error or ValueError("investment synthesis request failed"))
 
-    for symbol in all_symbols:
-        if symbol not in merged_per_ticker:
-            merged_per_ticker[symbol] = _insufficient_per_ticker_item(symbol)
+    # A batch failing partway leaves every later symbol on a placeholder row.
+    # That is the right degradation, but it must not be invisible: the loop
+    # above already produced usable market sections, so this returns "success"
+    # with fallback_reason None, and nothing downstream would otherwise record
+    # that most of the watchlist never reached the model. Hand the reason back
+    # to the caller, which emits it as a warning only for the attempt whose
+    # result is actually kept.
+    uncovered = [symbol for symbol in all_symbols if symbol not in merged_per_ticker]
+    for symbol in uncovered:
+        merged_per_ticker[symbol] = _insufficient_per_ticker_item(symbol)
     synthesis = {
         **market_sections,
         "per_ticker": [merged_per_ticker[symbol] for symbol in all_symbols],
         "repair_count": total_repair_count,
         "requests_used": total_requests_used,
     }
+    if error is not None and uncovered:
+        synthesis[INCOMPLETE_BATCH_KEY] = {
+            "reason": str(error),
+            "uncovered_symbols": uncovered,
+        }
     synthesis["provider"] = {
         "name": selected.name,
         "model": model or "configured-provider-default",

@@ -32,6 +32,19 @@ Each normalized fundamental field retains its tag, taxonomy, form, fiscal period
 end, filed date, source id, and fetch timestamp. A duration fact must match the anchored filing
 period; an instant fact must match the same period end.
 
+10-Q cash-flow facts are filed cumulatively from the start of the fiscal year, not per quarter, so
+from Q2 onward no discrete quarterly fact exists. Discrete quarters are reconstructed by
+differencing consecutive year-to-date durations that share a fiscal-year `start`; the periods
+produced this way are listed in each metric's `derived_periods` provenance field. A reported fact
+always outranks a derived one for the same period. A `<metric>_ttm` value is emitted only when the
+aligned series covers every period in the revenue reference window — otherwise the metric is
+`None` and carries no provenance entry, so a partial sum is never published under a `_ttm` name.
+
+When the taxonomy's primary revenue tags cannot be period-aligned at all (banks report no
+quarterly `Revenues` series), a fallback tag chain is tried in order. The chain is deliberately not
+merged into the primary tag list: unioning them would let one TTM window mix two revenue
+definitions.
+
 ## Configuration contracts
 
 `config/symbols.yml`:
@@ -59,7 +72,10 @@ The daily pipeline fetches these URLs only with `--use-live-data` or
 `market_bar` stores symbol/date OHLCV, provider, and fetch timestamp. `fundamental_snapshot`
 stores one period-aligned US-GAAP/IFRS metric set with period type, taxonomy, source id,
 field-level provenance, and a stale flag. Quarterly/TTM snapshots older than 180 days and annual
-or ADR snapshots older than 550 days are stale and do not increase research coverage.
+or ADR snapshots older than 550 days are stale and do not increase research coverage. Loading the
+latest snapshot for a report date discards rows whose `period_end` is more than 550 days old
+entirely (status `missing`, not `stale`): past that bound the row is absent data, and returning it
+meant a symbol whose period alignment kept failing was pinned to an ancient period forever.
 
 `provider_run` stores provider status, requests, expected/succeeded coverage, fallback count,
 freshness, and sanitized warning. Live collectors also return a typed provider envelope with:
@@ -147,7 +163,9 @@ Weekly payloads also include:
 
 Weekly evidence-first email readiness requires at least 80% of applicable equity/ADR rows to have
 `fundamental_status = valid`; ETF rows with `not_applicable` fundamentals are excluded from that
-coverage gate.
+coverage gate. When the gate blocks a send, `ReportReadinessError.details` carries the measured
+coverage ratio and one line per failing symbol (status, period end, and validation issues), and the
+data-quality alert email renders them — the gate name alone is not diagnosable.
 
 Each ticker row must include:
 

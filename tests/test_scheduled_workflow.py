@@ -141,9 +141,11 @@ def test_scheduled_workflow_uses_repository_secrets_and_live_guards() -> None:
     assert 'MAX_FRED_REQUESTS_PER_RUN: "15"' in text
     assert 'MAX_SEC_REQUESTS_PER_RUN: "40"' in text
     assert "github.event_name == 'push'" in text
-    # Push review stays pinned to Groq's small model; scheduled/manual runs default to Gemini.
+    # Push review stays pinned to Groq's small model; scheduled/manual runs use the larger one.
+    # LLM_MODEL_REPORT must name a model belonging to config/providers.yml's
+    # default_llm_provider, since scheduled runs pass no --llm-provider.
     assert "openai/gpt-oss-20b" in text
-    assert "gemini-3.5-flash" in text
+    assert "openai/gpt-oss-120b" in text
     assert '--llm-model "${LLM_MODEL_REPORT}"' in text
     assert "--require-live-synthesis" in text
     assert '--expected-llm-model "${LLM_MODEL_REPORT}"' in text
@@ -158,6 +160,10 @@ def test_scheduled_workflow_runs_daily_and_weekly_commands() -> None:
     assert "--use-stooq-live" not in text
     assert "scripts/run_weekly.py" in text
     assert "--report-date" in text
+    # The weekly run reads fundamentals out of the restored SQLite artifact, so
+    # without this flag it has no way to repair a symbol whose daily SEC refresh
+    # failed -- the readiness gate stays closed and no later run can reopen it.
+    assert "--refresh-stale-fundamentals" in text
 
 
 def test_ci_workflow_runs_offline_quality_gates_on_pr_and_main_push() -> None:

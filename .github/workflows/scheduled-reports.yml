@@ -51,12 +51,13 @@ jobs:
       MAX_FINNHUB_REQUESTS_PER_RUN: "50"
       MAX_FRED_REQUESTS_PER_RUN: "15"
       MAX_SEC_REQUESTS_PER_RUN: "40"
-      # Push review deliberately stays pinned to Groq (see docs/prompt-contracts.md's model
-      # policy): it validates content quality from one specific, cheap model before allowing an
-      # automatic email, not full-watchlist coverage. Scheduled/manual runs use Gemini, the
-      # configured default_llm_provider in config/providers.yml, so LLM_MODEL_REPORT must name a
-      # Gemini model there.
-      LLM_MODEL_REPORT: ${{ github.event_name == 'push' && 'openai/gpt-oss-20b' || 'gemini-3.5-flash' }}
+      # Push review deliberately stays pinned to the cheaper gpt-oss-20b (see
+      # docs/prompt-contracts.md's model policy): it validates content quality from one specific
+      # model before allowing an automatic email, not full-watchlist coverage. Scheduled/manual
+      # runs use config/providers.yml's default_llm_provider, which is Groq since 2026-08-10, so
+      # LLM_MODEL_REPORT must name a Groq model there -- a Gemini model name sent to Groq's API
+      # is just a different failure.
+      LLM_MODEL_REPORT: ${{ github.event_name == 'push' && 'openai/gpt-oss-20b' || 'openai/gpt-oss-120b' }}
       TZ: Asia/Taipei
 
     steps:
@@ -221,8 +222,9 @@ jobs:
           if [[ -f data/artifacts/quant-calibration-latest.json ]]; then
             calibration_args=(--calibration-manifest data/artifacts/quant-calibration-latest.json)
           fi
-          # Push review is pinned to Groq (see the LLM_MODEL_REPORT comment above); scheduled and
-          # manual runs omit --llm-provider so it defaults to config/providers.yml's Gemini.
+          # Push review pins its provider explicitly (see the LLM_MODEL_REPORT comment above);
+          # scheduled and manual runs omit --llm-provider so it follows
+          # config/providers.yml's default_llm_provider.
           provider_args=()
           if [[ "${{ github.event_name }}" == "push" ]]; then
             provider_args=(--llm-provider groq)
@@ -236,9 +238,15 @@ jobs:
               --llm-model "${LLM_MODEL_REPORT}" \
               "${calibration_args[@]}"
           else
+            # --refresh-stale-fundamentals is the weekly run's only live-data path.
+            # The weekly report otherwise reads fundamentals straight out of the
+            # restored SQLite artifact, so a symbol whose daily SEC refresh failed
+            # stayed broken and kept the readiness gate closed with no way to
+            # recover -- the alert email promised a retry that could never happen.
             uv run python scripts/run_weekly.py \
               --report-date "${report_date}" \
               --use-llm \
+              --refresh-stale-fundamentals \
               "${provider_args[@]}" \
               --llm-model "${LLM_MODEL_REPORT}" \
               "${calibration_args[@]}"

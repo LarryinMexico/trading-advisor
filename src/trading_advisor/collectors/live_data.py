@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
 
@@ -53,6 +53,14 @@ BLS_CACHE_TTL_SECONDS = 12 * 60 * 60
 class MarketCollectionResult:
     bars_by_symbol: dict[str, list[MarketBar]]
     items: list[SourceItem]
+    health: ProviderRun
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class FundamentalRefreshResult:
+    items: list[SourceItem]
+    fundamentals_by_symbol: dict[str, FundamentalSnapshot]
     health: ProviderRun
     warnings: list[str]
 
@@ -228,6 +236,73 @@ def collect_research_data(
     )
 
 
+def refresh_fundamentals(
+    symbols: list[str],
+    *,
+    symbol_config: SymbolConfig,
+    report_date: str,
+    market_caps: dict[str, float] | None = None,
+) -> FundamentalRefreshResult:
+    """Re-fetch SEC fundamentals for a subset of symbols, without touching other providers.
+
+    The weekly pipeline reads fundamentals straight out of SQLite, so a symbol whose
+    daily refresh failed stayed broken until some later daily run happened to fix
+    it -- and the readiness gate blocked the weekly email the entire time. There
+    was no self-heal despite the alert telling the user the next run would retry.
+    This gives the weekly run a narrow retry path: SEC only, only for the symbols
+    that are actually failing, still inside MAX_SEC_REQUESTS_PER_RUN.
+
+    ``cached_fundamentals`` is deliberately not threaded through: callers ask for a
+    refresh precisely because the stored snapshot is unusable, so the companyfacts
+    request must not be skipped as "already fresh".
+    """
+    run_id = f"{report_date}-fundamental-refresh"
+    targets = list(dict.fromkeys(symbol.strip().upper() for symbol in symbols if symbol.strip()))
+    if not targets:
+        return FundamentalRefreshResult(
+            items=[],
+            fundamentals_by_symbol={},
+            health=ProviderRun(
+                run_id=run_id,
+                provider="sec",
+                status="ok",
+                requests_used=0,
+                expected_count=0,
+                succeeded_count=0,
+                fallback_count=0,
+                latest_data_at=None,
+                warning=None,
+            ),
+            warnings=[],
+        )
+    items, snapshots, health, warnings = _collect_sec(
+        targets,
+        symbol_config=symbol_config,
+        report_date=report_date,
+        cached_fundamentals={},
+    )
+    fundamentals = {
+        snapshot.symbol: enrich_snapshot_valuation(
+            snapshot,
+            market_cap_millions=(market_caps or {}).get(snapshot.symbol),
+        )
+        for snapshot in snapshots
+    }
+    return FundamentalRefreshResult(
+        items=items,
+        fundamentals_by_symbol=fundamentals,
+        # `_collect_sec` stamps every health row `{report_date}-daily`, and
+        # provider_run is keyed on (run_id, provider). Handing that back
+        # unchanged makes the weekly refresh upsert straight over the daily
+        # run's SEC telemetry whenever both cover the same report_date -- the
+        # daily's "30 requests, partial, 14/16" gets replaced by the refresh's
+        # "4 requests, ok, 2/2", which is precisely the record you would consult
+        # to check a run against MAX_SEC_REQUESTS_PER_RUN.
+        health=replace(health, run_id=run_id),
+        warnings=warnings,
+    )
+
+
 def _provider_results(
     items: list[SourceItem],
     *,
@@ -400,7 +475,8 @@ def _collect_sec(
     items: list[SourceItem] = []
     snapshots: list[FundamentalSnapshot] = []
     warnings: list[str] = []
-    for symbol in watchlist:
+    budget_exhausted = False
+    for symbol in _sec_fetch_order(watchlist, cached_fundamentals=cached_fundamentals):
         cik = symbol_config.cik_by_symbol.get(symbol)
         if not cik:
             warnings.append(f"SEC CIK missing for {symbol}.")
@@ -413,8 +489,12 @@ def _collect_sec(
         )
         needed = 2 if include_companyfacts else 1
         if requests_used + needed > budget:
-            warnings.append("SEC request budget reached before full coverage.")
-            break
+            # `continue`, not `break`: a symbol that does not fit must not end the
+            # loop, or the same watchlist prefix consumes the budget every run and
+            # the tail of the list never gets fetched at all. A cheaper symbol
+            # further down may still fit.
+            budget_exhausted = True
+            continue
         requests_used += needed
         try:
             result = collect_sec_live_result(
@@ -436,6 +516,8 @@ def _collect_sec(
         warnings.extend(result.warnings)
         if not any(warning.endswith(f"{symbol}.") for warning in result.warnings):
             succeeded += 1
+    if budget_exhausted:
+        warnings.append("SEC request budget reached before full coverage.")
     status = "ok" if succeeded == len(watchlist) else "partial" if succeeded else "unavailable"
     health = ProviderRun(
         run_id=f"{report_date}-daily",
@@ -558,6 +640,28 @@ def _collect_bls(
 def _env_budget(name: str, default: int) -> int:
     value = os.environ.get(name, "").strip()
     return int(value) if value else default
+
+
+def _sec_fetch_order(
+    watchlist: list[str],
+    *,
+    cached_fundamentals: dict[str, FundamentalSnapshot],
+) -> list[str]:
+    """Order symbols oldest-snapshot-first so a tight budget rotates fairly.
+
+    Iterating in watchlist order meant the same leading symbols always spent the
+    budget and the trailing ones were never refreshed -- a starvation that is
+    silent because every individual run looks "partial" rather than wrong. Symbols
+    with no stored snapshot sort first; the watchlist order breaks ties so the
+    result stays deterministic.
+    """
+    positions = {symbol: index for index, symbol in enumerate(watchlist)}
+
+    def sort_key(symbol: str) -> tuple[str, int]:
+        snapshot = cached_fundamentals.get(symbol)
+        return (snapshot.period_end if snapshot else "", positions[symbol])
+
+    return sorted(watchlist, key=sort_key)
 
 
 def _snapshot_is_fresh(

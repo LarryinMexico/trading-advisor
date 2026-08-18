@@ -15,9 +15,26 @@ from trading_advisor.llm.investment_synthesis import (
     validate_investment_evidence,
 )
 
+# Share of non-ETF watchlist rows that must carry a `valid` fundamental snapshot
+# before a weekly report may be emailed.
+WEEKLY_FUNDAMENTAL_COVERAGE_FLOOR = 0.8
+
 
 class ReportReadinessError(ValueError):
-    """Raised when a generated report is not safe to email."""
+    """Raised when a generated report is not safe to email.
+
+    ``details`` carries optional per-symbol diagnostics that the data-quality
+    alert email renders underneath the headline failure. Without them a blocked
+    send only tells the user *which gate* failed, not *which tickers* caused it,
+    which previously meant inspecting the SQLite state by hand after every
+    failure. Detail strings must stay privacy-safe and free of provider
+    URLs/stack traces -- ``render_data_quality_alert`` redacts anything that
+    looks like a transport error, so keep them symbol/status shaped.
+    """
+
+    def __init__(self, message: str, *, details: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.details: tuple[str, ...] = tuple(details or ())
 
 
 def validate_report_for_email(
@@ -186,8 +203,39 @@ def _validate_weekly_fundamental_coverage(rows: list[dict[str, object]]) -> None
     if not applicable:
         return
     valid = [row for row in applicable if row.get("fundamental_status") == "valid"]
-    if len(valid) / len(applicable) < 0.8:
-        raise ReportReadinessError("週報基本面覆蓋不足")
+    if len(valid) / len(applicable) < WEEKLY_FUNDAMENTAL_COVERAGE_FLOOR:
+        raise ReportReadinessError(
+            "週報基本面覆蓋不足",
+            details=_fundamental_coverage_details(applicable, valid_count=len(valid)),
+        )
+
+
+def _fundamental_coverage_details(
+    applicable: list[dict[str, object]],
+    *,
+    valid_count: int,
+) -> list[str]:
+    """Name the tickers that failed, so the alert email is actionable on its own."""
+    ratio = valid_count / len(applicable)
+    details = [
+        f"基本面有效覆蓋率 {ratio:.0%}（{valid_count}/{len(applicable)}），"
+        f"門檻 {WEEKLY_FUNDAMENTAL_COVERAGE_FLOOR:.0%}。"
+    ]
+    for row in applicable:
+        status = str(row.get("fundamental_status") or "unknown")
+        if status == "valid":
+            continue
+        symbol = str(row.get("symbol", "unknown"))
+        issues = row.get("fundamental_issues")
+        reasons = (
+            "；".join(str(issue) for issue in issues if str(issue).strip())
+            if isinstance(issues, list)
+            else ""
+        )
+        period_end = str(row.get("fundamental_period_end") or "無期間")
+        suffix = f"－{reasons}" if reasons else ""
+        details.append(f"{symbol}：{status}（期間 {period_end}）{suffix}")
+    return details
 
 
 def _validate_weekly_window(payload: dict[str, object]) -> None:

@@ -141,6 +141,7 @@ def run_daily_report(
                     snapshot := load_latest_fundamental_snapshot(
                         conn,
                         symbol=symbol,
+                        as_of_date=report_date,
                     )
                 )
                 is not None

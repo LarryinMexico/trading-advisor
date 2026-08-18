@@ -21,6 +21,14 @@ def main() -> None:
     parser.add_argument("--send-email", action="store_true")
     parser.add_argument("--open-html", action="store_true")
     parser.add_argument("--calibration-manifest", type=Path, default=None)
+    parser.add_argument(
+        "--refresh-stale-fundamentals",
+        action="store_true",
+        help=(
+            "Re-fetch SEC fundamentals for watchlist symbols whose stored snapshot is "
+            "missing, stale or invalid. This is the weekly run's only network access."
+        ),
+    )
     args = parser.parse_args()
 
     result = run_weekly_report(
@@ -31,6 +39,7 @@ def main() -> None:
         output_dir=args.output_dir,
         db_path=args.db_path,
         calibration_manifest_path=args.calibration_manifest,
+        refresh_stale_fundamentals=args.refresh_stale_fundamentals,
     )
     print(
         build_weekly_command_summary(

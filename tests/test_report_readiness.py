@@ -292,13 +292,22 @@ def test_evidence_first_weekly_requires_80_percent_valid_applicable_fundamentals
     )
     json_path, html_path = _write_report(tmp_path, payload)
 
-    with pytest.raises(ReportReadinessError, match="週報基本面覆蓋不足"):
+    with pytest.raises(ReportReadinessError, match="週報基本面覆蓋不足") as excinfo:
         validate_report_for_email(
             json_path=json_path,
             html_path=html_path,
             expected_report_type="weekly",
             expected_watchlist=["MSFT", "NVDA"],
         )
+
+    # The alert email is the only place this failure surfaces, so it has to name
+    # the tickers and reasons -- otherwise diagnosing it means reading SQLite by hand.
+    details = "\n".join(excinfo.value.details)
+    assert "50%" in details
+    assert "1/2" in details
+    assert "MSFT：invalid" in details
+    assert "missing fundamental provenance" in details
+    assert "NVDA" not in details
 
 
 def test_evidence_first_daily_requires_complete_fresh_market_data(tmp_path: Path) -> None:

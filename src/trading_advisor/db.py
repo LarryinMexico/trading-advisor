@@ -4,10 +4,15 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from trading_advisor.models import FundamentalSnapshot, MarketBar, ProviderRun, SourceItem
+
+# Matches the annual bound in analytics/fundamental_validation.py: a snapshot whose
+# period_end predates this is beyond any legitimate reporting lag, so it is treated
+# as absent rather than merely stale.
+MAX_SNAPSHOT_PERIOD_AGE_DAYS = 550
 
 
 @contextmanager
@@ -292,17 +297,39 @@ def load_latest_fundamental_snapshot(
     conn: sqlite3.Connection,
     *,
     symbol: str,
+    as_of_date: str | None = None,
+    max_period_age_days: int = MAX_SNAPSHOT_PERIOD_AGE_DAYS,
 ) -> FundamentalSnapshot | None:
+    """Load the newest stored snapshot, ignoring ones whose period is absurdly old.
+
+    ``ORDER BY period_end DESC`` alone meant that when SEC period alignment failed
+    for a symbol -- no new row gets written -- the loader kept resurrecting
+    whatever ancient row happened to be in the table. JPM sat on a 2014 period for
+    months that way, reported as `stale` every single run with no path back to
+    `valid`. Anything past the annual staleness bound is not degraded data, it is
+    no data, so callers that pass ``as_of_date`` get None (status `missing`)
+    instead of a snapshot no downstream consumer should trust.
+    """
+    parameters: list[object] = [symbol.strip().upper()]
+    age_clause = ""
+    if as_of_date:
+        try:
+            cutoff = date.fromisoformat(as_of_date) - timedelta(days=max_period_age_days)
+        except ValueError:
+            cutoff = None
+        if cutoff is not None:
+            age_clause = " AND period_end >= ?"
+            parameters.append(cutoff.isoformat())
     row = conn.execute(
-        """
+        f"""
         SELECT id, symbol, period_end, period_type, taxonomy, currency,
                metrics_json, metric_provenance_json, is_stale, source_item_id, created_at
         FROM fundamental_snapshot
-        WHERE symbol = ?
+        WHERE symbol = ?{age_clause}
         ORDER BY period_end DESC, created_at DESC
         LIMIT 1
         """,
-        (symbol.strip().upper(),),
+        tuple(parameters),
     ).fetchone()
     if row is None:
         return None

@@ -1,13 +1,15 @@
 import json
 from pathlib import Path
 
+from trading_advisor.collectors.live_data import FundamentalRefreshResult
 from trading_advisor.db import (
     connect_database,
     initialize_database,
     insert_report,
+    upsert_fundamental_snapshots,
     upsert_source_items,
 )
-from trading_advisor.models import SourceItem
+from trading_advisor.models import FundamentalSnapshot, ProviderRun, SourceItem
 from trading_advisor.pipelines.weekly_report import run_weekly_report
 from trading_advisor.reports.weekly import add_weekly_comparison
 
@@ -151,6 +153,120 @@ def test_empty_database_still_generates_weekly_report_with_warning(tmp_path: Pat
 
     assert payload["tickers"]
     assert "No source items found for weekly window." in payload["warnings"]
+
+
+def test_weekly_refresh_retries_only_the_symbols_whose_fundamentals_are_unusable(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """The weekly run had no live path at all, so a broken snapshot never healed.
+
+    Only symbols that actually fail validation may be retried: a blanket refetch
+    would burn the SEC budget on data that is already good.
+    """
+    db_path = tmp_path / "app.db"
+    with connect_database(db_path) as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_fundamental_snapshots(
+            conn,
+            [
+                # Valid: recent period with matching provenance.
+                _snapshot("MSFT", "2026-03-31", provenance_period_end="2026-03-31"),
+                # Invalid: provenance disagrees with the snapshot period.
+                _snapshot("NVDA", "2026-03-31", provenance_period_end="2025-12-31"),
+            ],
+        )
+
+    requested: list[list[str]] = []
+
+    def fake_refresh(symbols, **_kwargs):
+        requested.append(list(symbols))
+        return FundamentalRefreshResult(
+            items=[],
+            fundamentals_by_symbol={},
+            health=ProviderRun(
+                run_id="2026-06-25-fundamental-refresh",
+                provider="sec",
+                status="partial",
+                requests_used=len(symbols),
+                expected_count=len(symbols),
+                succeeded_count=0,
+                fallback_count=0,
+                latest_data_at=None,
+                warning=None,
+            ),
+            warnings=[],
+        )
+
+    monkeypatch.setattr(
+        "trading_advisor.pipelines.weekly_report.refresh_fundamentals",
+        fake_refresh,
+    )
+
+    result = run_weekly_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        providers_path=ROOT / "config/providers.yml",
+        output_dir=tmp_path,
+        db_path=db_path,
+        report_date="2026-06-25",
+        refresh_stale_fundamentals=True,
+    )
+
+    payload = json.loads(result.json_path.read_text())
+    targets = requested[0]
+
+    assert requested, "the refresh must actually run when the flag is set"
+    assert "MSFT" not in targets
+    assert "NVDA" in targets
+    # ETFs have no fundamentals to fetch, so they must never be retried.
+    assert "SPY" not in targets and "QQQ" not in targets
+    assert any("週報基本面補抓" in warning for warning in payload["warnings"])
+
+
+def test_weekly_report_skips_the_refresh_when_the_flag_is_off(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    def fail_refresh(*_args, **_kwargs):
+        raise AssertionError("weekly refresh must stay opt-in")
+
+    monkeypatch.setattr(
+        "trading_advisor.pipelines.weekly_report.refresh_fundamentals",
+        fail_refresh,
+    )
+
+    run_weekly_report(
+        watchlist_path=ROOT / "config/watchlist.yml",
+        providers_path=ROOT / "config/providers.yml",
+        output_dir=tmp_path,
+        db_path=tmp_path / "app.db",
+        report_date="2026-06-25",
+    )
+
+
+def _snapshot(
+    symbol: str,
+    period_end: str,
+    *,
+    provenance_period_end: str,
+) -> FundamentalSnapshot:
+    return FundamentalSnapshot(
+        id=f"fundamental-{symbol.lower()}-{period_end}",
+        symbol=symbol,
+        period_end=period_end,
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 100.0},
+        source_item_id=None,
+        created_at="2026-06-20T08:00:00+08:00",
+        metric_provenance={
+            "revenue_ttm": {
+                "taxonomy": "us-gaap",
+                "period_end": provenance_period_end,
+            }
+        },
+    )
 
 
 def _item(

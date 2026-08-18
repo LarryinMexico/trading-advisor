@@ -1,6 +1,11 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from trading_advisor.analytics.fundamentals import build_fundamental_snapshot
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_fundamental_snapshot_aligns_quarters_and_computes_ttm_metrics() -> None:
@@ -269,6 +274,244 @@ def test_fundamental_snapshot_ignores_non_financial_forms() -> None:
     assert snapshot is not None
     assert snapshot.metrics["revenue_ttm"] == 460.0
     assert snapshot.metric_provenance["revenue_ttm"]["forms"] == ["10-Q"]
+
+
+def test_fundamental_snapshot_derives_quarters_from_year_to_date_cash_flow() -> None:
+    """A 10-Q reports cash flow cumulatively, so only Q1 exists as a discrete fact.
+
+    Regression test for the failure that broke the weekly readiness gate: capex and
+    operating cash flow ended a quarter behind revenue, which made the provenance
+    period_end disagree with the snapshot's and marked the whole snapshot invalid.
+    """
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([100, 110, 120, 130], tag="revenue")}},
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "units": {"USD": _cumulative([20, 41, 63, 86])}
+                },
+                "PaymentsToAcquirePropertyPlantAndEquipment": {
+                    "units": {"USD": _cumulative([5, 10, 16, 22])}
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "AAPL",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-05-01",
+    )
+
+    assert snapshot is not None
+    assert snapshot.period_end == "2026-03-31"
+    # Differencing the cumulative chain recovers 20/21/22/23 and 5/5/6/6.
+    assert snapshot.metrics["operating_cash_flow_ttm"] == 86.0
+    assert snapshot.metrics["capex_ttm"] == 22.0
+    assert snapshot.metrics["free_cash_flow_ttm"] == 64.0
+    for metric in ("operating_cash_flow_ttm", "capex_ttm"):
+        assert snapshot.metric_provenance[metric]["period_end"] == "2026-03-31"
+
+
+def test_fundamental_snapshot_prefers_reported_quarters_over_derived_ones() -> None:
+    reported = _quarters([20, 21, 22, 23], tag="ocf")
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([100, 110, 120, 130], tag="revenue")}},
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "units": {"USD": [*reported, *_cumulative([20, 999, 999, 999])]}
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "MSFT",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-05-01",
+    )
+
+    assert snapshot is not None
+    assert snapshot.metrics["operating_cash_flow_ttm"] == 86.0
+    assert snapshot.metric_provenance["operating_cash_flow_ttm"]["derived_periods"] == []
+
+
+def test_fundamental_snapshot_never_double_counts_a_quarter_reported_two_ways() -> None:
+    """A discrete quarter need not start exactly the day after the previous period ends.
+
+    When it does not, the reported fact and the derived one differ by their start
+    date, survive (start, end) deduplication as separate entries, and would both
+    land in the TTM sum without a per-period-end collapse.
+    """
+    offset_quarter = {
+        "start": "2025-12-29",  # a day later than the derived 2025-12-28
+        "end": "2026-03-31",
+        "val": 23,
+        "form": "10-Q",
+        "filed": "2026-05-01",
+    }
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([100, 110, 120, 130], tag="revenue")}},
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "units": {"USD": [*_cumulative([20, 41, 63, 86]), offset_quarter]}
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "MSFT",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-05-01",
+    )
+
+    assert snapshot is not None
+    assert snapshot.metrics["operating_cash_flow_ttm"] == 86.0
+
+
+def test_fundamental_snapshot_omits_a_ttm_metric_that_cannot_cover_every_period() -> None:
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([100, 110, 120, 130], tag="revenue")}},
+                "GrossProfit": {"units": {"USD": _quarters([60, 65, 70], tag="gp")[:3]}},
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "MSFT",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-05-01",
+    )
+
+    assert snapshot is not None
+    # A three-quarter sum must never be published under a `_ttm` name.
+    assert snapshot.metrics["gross_profit_ttm"] is None
+    assert "gross_profit_ttm" not in snapshot.metric_provenance
+    assert snapshot.metrics["revenue_ttm"] == 460.0
+
+
+def test_fundamental_snapshot_falls_back_to_bank_revenue_tag() -> None:
+    facts = {
+        "facts": {
+            "us-gaap": {
+                # What JPM exposes: no quarterly `Revenues` series at all.
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2014-01-01",
+                                "end": "2014-09-30",
+                                "val": 5,
+                                "form": "10-Q",
+                                "filed": "2014-11-01",
+                            }
+                        ]
+                    }
+                },
+                "RevenuesNetOfInterestExpense": {
+                    "units": {"USD": _quarters([100, 110, 120, 130], tag="bank-revenue")}
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "JPM",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-05-01",
+    )
+
+    assert snapshot is not None
+    assert snapshot.period_end == "2026-03-31"
+    assert snapshot.metrics["revenue_ttm"] == 460.0
+    assert snapshot.metric_provenance["revenue_ttm"]["tag"] == "RevenuesNetOfInterestExpense"
+
+
+def test_fundamental_snapshot_bank_fallback_never_outranks_a_usable_primary_tag() -> None:
+    facts = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([100, 110, 120, 130], tag="revenue")}},
+                "RevenuesNetOfInterestExpense": {
+                    "units": {"USD": _quarters([1, 1, 1, 1], tag="bank-revenue")}
+                },
+            }
+        }
+    }
+
+    snapshot = build_fundamental_snapshot(
+        "MSFT",
+        facts,
+        period_end_hint="2026-03-31",
+        as_of_date="2026-05-01",
+    )
+
+    assert snapshot is not None
+    assert snapshot.metrics["revenue_ttm"] == 460.0
+    assert snapshot.metric_provenance["revenue_ttm"]["tag"] == "Revenues"
+
+
+def test_fundamental_snapshot_aligns_real_jpm_companyfacts() -> None:
+    """The bank revenue fallback and the YTD differencing, against real SEC output.
+
+    The synthetic tests above prove the branches are wired up; only real
+    companyfacts proves the tag choice is right. This fixture is a trimmed slice
+    of JPM's actual ``data.sec.gov`` response, and it pins down the two things a
+    mock cannot: ``RevenuesNetOfInterestExpense`` really is the top line (JPM has
+    no quarterly ``Revenues`` and no
+    ``RevenueFromContractWithCustomerExcludingAssessedTax`` at all), and JPM does
+    not file a discrete Q4 -- 2025-12-31 only exists because FY minus nine months
+    reconstructs it.
+    """
+    facts = json.loads((ROOT / "tests/fixtures/sec/companyfacts_jpm.json").read_text())
+
+    snapshot = build_fundamental_snapshot(
+        "JPM",
+        facts,
+        period_end_hint="2026-06-30",
+        as_of_date="2026-08-10",
+    )
+
+    assert snapshot is not None
+    assert (snapshot.period_end, snapshot.period_type) == ("2026-06-30", "ttm")
+    # 46,427 (Q3 reported) + 45,798 (Q4 derived) + 49,836 + 57,347, in millions.
+    assert snapshot.metrics["revenue_ttm"] == 199_408_000_000
+    revenue_provenance = snapshot.metric_provenance["revenue_ttm"]
+    assert revenue_provenance["tag"] == "RevenuesNetOfInterestExpense"
+    assert revenue_provenance["period_end"] == "2026-06-30"
+    assert revenue_provenance["derived_periods"] == ["2025-12-31"]
+    # Every published TTM metric must be anchored on the snapshot's own period, or
+    # readiness scores the whole snapshot invalid.
+    assert all(
+        details["period_end"] == "2026-06-30"
+        for name, details in snapshot.metric_provenance.items()
+        if name.endswith("_ttm")
+    )
+
+
+def _cumulative(values: list[float]) -> list[dict[str, object]]:
+    """Fiscal-year-to-date durations sharing one start, as a 10-Q actually files them."""
+    ends = ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"]
+    return [
+        {
+            "start": "2025-04-01",
+            "end": end,
+            "val": value,
+            "form": "10-Q",
+            "filed": end,
+        }
+        for value, end in zip(values, ends, strict=False)
+    ]
 
 
 def _quarters(values: list[float], *, tag: str) -> list[dict[str, object]]:

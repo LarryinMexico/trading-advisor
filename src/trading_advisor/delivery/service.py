@@ -48,7 +48,7 @@ def deliver_generated_report(
         _send_quality_alert(
             report_type=report_type,
             report_date=_report_date_from_path(json_path),
-            failures=[str(exc)],
+            failures=[str(exc), *exc.details],
             settings=resolved_settings,
             smtp_factory=smtp_factory,
         )

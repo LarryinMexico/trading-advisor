@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from trading_advisor.models import FundamentalSnapshot
@@ -30,6 +30,22 @@ DURATION_TAGS = {
         "us-gaap": ("OperatingIncomeLoss",),
         "ifrs-full": ("ProfitLossFromOperatingActivities",),
     },
+}
+
+# Tried in order, and only when DURATION_TAGS' revenue tags cannot be period-aligned
+# at all. Banks report no `Revenues` quarterly series, which is why JPM produced
+# "SEC companyfacts could not be period-aligned" on every run; their top line is
+# revenue net of interest expense. This is a fallback chain rather than extra
+# entries in DURATION_TAGS on purpose -- unioning the tags would let a single TTM
+# window mix two different revenue definitions, and for a bank
+# RevenueFromContractWithCustomerExcludingAssessedTax covers fee income only, so
+# it must never outrank the real top line.
+REVENUE_FALLBACK_TAGS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "us-gaap": (
+        ("RevenuesNetOfInterestExpense",),
+        ("InterestAndDividendIncomeOperating",),
+    ),
+    "ifrs-full": (),
 }
 
 INSTANT_TAGS = {
@@ -81,21 +97,41 @@ def build_fundamental_snapshot(
         period_end_hint=period_end_hint,
     )
     if not revenue_values:
+        for fallback_tags in REVENUE_FALLBACK_TAGS.get(taxonomy, ()):
+            fallback = _duration_series(taxonomy_facts, fallback_tags)
+            revenue_values, period_type = _aligned_duration(
+                fallback,
+                period_end_hint=period_end_hint,
+            )
+            if revenue_values:
+                series["revenue"] = fallback
+                break
+    if not revenue_values:
         return None
     period_end = max(str(value["end"]) for value in revenue_values)
     metrics: dict[str, float | None] = {}
     provenance: dict[str, dict[str, object]] = {}
     aligned: dict[str, list[dict[str, Any]]] = {"revenue": revenue_values}
+    reference_ends = {str(value.get("end")) for value in revenue_values}
     for name, values in series.items():
         aligned[name] = _select_same_periods(values, revenue_values, period_type=period_type)
         metric_name = f"{name}_ttm"
-        metrics[metric_name] = _sum_values(aligned[name])
-        if aligned[name]:
+        # Publish a TTM figure only when every reference period is covered.
+        # A partial sum labelled `_ttm` used to be emitted alongside provenance
+        # whose period_end lagged the snapshot's, which both produced
+        # mixed-period ratios (FCF yield off a stale numerator against a current
+        # market cap) and tripped the readiness provenance check. Omitting the
+        # metric is the honest outcome: analytics/factors.py already treats a
+        # missing fundamental factor as None rather than zero.
+        if aligned[name] and {str(value.get("end")) for value in aligned[name]} == reference_ends:
+            metrics[metric_name] = _sum_values(aligned[name])
             provenance[metric_name] = _duration_provenance(
                 aligned[name],
                 taxonomy=taxonomy,
                 source_item_id=source_item_id,
             )
+        else:
+            metrics[metric_name] = None
     metrics["revenue_yoy_pct"] = _year_over_year(series["revenue"], revenue_values[-1])
     metrics["eps_yoy_pct"] = _year_over_year(series["diluted_eps"], _last(aligned["diluted_eps"]))
 
@@ -230,7 +266,63 @@ def _duration_series(facts: dict[str, object], tags: tuple[str, ...]) -> list[di
                 for value in values
                 if isinstance(value, dict) and _valid_duration(value)
             )
-    return _dedupe_periods(candidates)
+    reported = _dedupe_periods(candidates)
+    return _dedupe_periods([*reported, *_derive_quarters_from_cumulative(reported)])
+
+
+def _derive_quarters_from_cumulative(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Reconstruct discrete quarters from fiscal-year-to-date XBRL durations.
+
+    A 10-Q reports cash-flow items cumulatively from the start of the fiscal
+    year, not per quarter: AAPL's FY2026 Q2 filing exposes
+    ``2025-09-28 -> 2026-03-28`` (181 days) and nothing for the March quarter on
+    its own. ``_is_quarter`` only accepts 60-120 day spans, so from Q2 onward the
+    cash-flow series silently ended a quarter earlier than revenue. That made
+    ``_duration_provenance`` report a ``period_end`` behind the snapshot's, which
+    ``fundamental_validation._provenance_issues`` scored as ``invalid`` -- the
+    reason AAPL/GOOGL/AVGO/TSLA all failed the weekly coverage gate at once.
+
+    Differencing consecutive year-to-date facts that share a fiscal-year
+    ``start`` recovers the missing quarter. Grouping by ``start`` is what keeps
+    the subtraction inside one fiscal year, so no period is ever differenced
+    against a prior year's cumulative total. Derived facts are marked
+    ``_derived`` and always lose to a genuinely reported fact for the same
+    period (see ``_prefer_fact``), so filers that do report discrete quarters
+    are unaffected.
+    """
+    chains: dict[str, list[dict[str, Any]]] = {}
+    for value in values:
+        chains.setdefault(str(value.get("start")), []).append(value)
+    derived: list[dict[str, Any]] = []
+    for chain in chains.values():
+        if len(chain) < 2:
+            continue
+        ordered = sorted(chain, key=lambda value: str(value.get("end", "")))
+        for previous, current in zip(ordered, ordered[1:], strict=False):
+            previous_end = _date(previous.get("end"))
+            end = _date(current.get("end"))
+            if previous_end is None or end is None:
+                continue
+            start = previous_end + timedelta(days=1)
+            if not 60 <= (end - start).days <= 120:
+                continue
+            try:
+                delta = float(current["val"]) - float(previous["val"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            derived.append(
+                {
+                    # `frame` is dropped deliberately: it labels the cumulative
+                    # period, so copying it would make _is_quarter trust a
+                    # CY####Q# tag that does not describe the derived span.
+                    **{key: item for key, item in current.items() if key != "frame"},
+                    "start": start.isoformat(),
+                    "end": current.get("end"),
+                    "val": delta,
+                    "_derived": True,
+                }
+            )
+    return derived
 
 
 def _valid_duration(value: object) -> bool:
@@ -247,9 +339,17 @@ def _dedupe_periods(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for value in values:
         key = (str(value.get("start")), str(value.get("end")))
-        if key not in best or str(value.get("filed", "")) > str(best[key].get("filed", "")):
+        incumbent = best.get(key)
+        if incumbent is None or _prefer_fact(value, incumbent):
             best[key] = value
     return sorted(best.values(), key=lambda value: str(value.get("end", "")))
+
+
+def _prefer_fact(candidate: dict[str, Any], incumbent: dict[str, Any]) -> bool:
+    """A reported fact always beats one derived by differencing; then latest filing wins."""
+    if bool(candidate.get("_derived")) != bool(incumbent.get("_derived")):
+        return not candidate.get("_derived")
+    return str(candidate.get("filed", "")) > str(incumbent.get("filed", ""))
 
 
 def _aligned_duration(
@@ -291,7 +391,18 @@ def _select_same_periods(
             or (_is_annual(value) and period_type == "annual")
         )
     ]
-    return sorted(candidates, key=lambda value: str(value.get("end", "")))
+    # Collapse to one fact per period end before summing. Reported and derived
+    # facts for the same quarter can carry start dates that differ by a day (a
+    # filer's discrete quarter need not begin exactly the day after the previous
+    # period ends), so they survive _dedupe_periods' (start, end) key as separate
+    # entries and would otherwise both land in the TTM sum.
+    best: dict[str, dict[str, Any]] = {}
+    for value in candidates:
+        end = str(value.get("end"))
+        incumbent = best.get(end)
+        if incumbent is None or _prefer_fact(value, incumbent):
+            best[end] = value
+    return sorted(best.values(), key=lambda value: str(value.get("end", "")))
 
 
 def _is_quarter(value: dict[str, Any]) -> bool:
@@ -374,6 +485,7 @@ def _duration_provenance(
     source_item_id: str | None,
 ) -> dict[str, object]:
     tags = sorted({str(value.get("_tag")) for value in values if value.get("_tag")})
+    derived = sorted(str(value.get("end")) for value in values if value.get("_derived"))
     return {
         "taxonomy": taxonomy,
         "tag": tags[0] if len(tags) == 1 else tags,
@@ -382,6 +494,10 @@ def _duration_provenance(
         "period_end": values[-1].get("end"),
         "forms": sorted({str(value.get("form")) for value in values if value.get("form")}),
         "source_item_id": source_item_id,
+        # Periods reconstructed by differencing year-to-date filings rather than
+        # read straight off a filed fact. Kept for auditability; readiness only
+        # inspects taxonomy/period_end/source_item_id.
+        "derived_periods": derived,
     }
 
 

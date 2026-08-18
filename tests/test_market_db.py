@@ -189,6 +189,66 @@ def test_fundamental_snapshots_append_point_in_time_versions(tmp_path: Path) -> 
     assert loaded == second
 
 
+def test_latest_fundamental_snapshot_ignores_an_absurdly_old_period(tmp_path: Path) -> None:
+    """JPM sat on a 2014 period for months because alignment kept failing.
+
+    `ORDER BY period_end DESC` alone meant the loader resurrected the stale row on
+    every run, so the ticker reported `stale` forever with no route back to
+    `valid`. Past the annual bound this is absent data, not degraded data.
+    """
+    ancient = FundamentalSnapshot(
+        id="fundamental-jpm-2014-09-30",
+        symbol="JPM",
+        period_end="2014-09-30",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 100.0},
+        source_item_id=None,
+        created_at="2026-07-02T08:00:00+08:00",
+        metric_provenance={},
+    )
+    with connect_database(tmp_path / "app.db") as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_fundamental_snapshots(conn, [ancient])
+        guarded = load_latest_fundamental_snapshot(
+            conn,
+            symbol="JPM",
+            as_of_date="2026-08-08",
+        )
+        ungated = load_latest_fundamental_snapshot(conn, symbol="JPM")
+
+    assert guarded is None
+    assert ungated == ancient
+
+
+def test_latest_fundamental_snapshot_keeps_a_recent_period_under_the_age_guard(
+    tmp_path: Path,
+) -> None:
+    recent = FundamentalSnapshot(
+        id="fundamental-msft-2026-03-31",
+        symbol="MSFT",
+        period_end="2026-03-31",
+        period_type="ttm",
+        taxonomy="us-gaap",
+        currency="USD",
+        metrics={"revenue_ttm": 100.0},
+        source_item_id=None,
+        created_at="2026-07-02T08:00:00+08:00",
+        metric_provenance={},
+    )
+    with connect_database(tmp_path / "app.db") as conn:
+        initialize_database(conn, ROOT / "db/schema.sql")
+        upsert_fundamental_snapshots(conn, [recent])
+        loaded = load_latest_fundamental_snapshot(
+            conn,
+            symbol="MSFT",
+            as_of_date="2026-08-08",
+        )
+
+    assert loaded == recent
+
+
 def test_finnhub_market_cap_cache_respects_seven_day_ttl(tmp_path: Path) -> None:
     profile = SourceItem(
         id="finnhub-profile-msft-2026-07-01",

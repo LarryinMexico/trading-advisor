@@ -3,6 +3,7 @@
 .codex/
 AGENTS.md
 plan.md
+.claude/scheduled_tasks.lock
 .DS_Store
 .ruff_cache/
 .pytest_cache/

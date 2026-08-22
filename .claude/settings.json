@@ -11,6 +11,29 @@
             "statusMessage": "Checking for credential exposure..."
           }
         ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/project-policy.sh",
+            "timeout": 10,
+            "statusMessage": "Checking project policy..."
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/verify-on-stop.sh",
+            "timeout": 180,
+            "statusMessage": "Verifying lint and tests..."
+          }
+        ]
       }
     ]
   }

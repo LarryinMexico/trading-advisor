@@ -179,8 +179,8 @@ list before touching promotion logic.
 ## Agent-local files
 
 `AGENTS.md`, `.agents/`, `.codex/`, and `plan.md` are intentionally gitignored — agent-local
-harness/planning files, not part of the repository contract. `AGENTS.md` is the project's own
-mission/boundaries/cost-policy statement (read it for the Codex-facing equivalent of this file).
+harness/planning files, not part of the repository contract. The mission, hard boundaries and
+cost policy live in the Project section above; this file is the only agent instruction file.
 This file is the exception: it is committed, because it records empirically-earned
 findings (the Gemini `maxItems` ceiling, the readiness-gate evidence-index invariant)
 that are expensive to rediscover. `.claude/` is committed too — it carries the

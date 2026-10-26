@@ -6,7 +6,8 @@
 # Some pipeline tests call load_env_file(".env"), which the Bash sandbox denies, so under
 # /ship this fails with "Operation not permitted: .env". That is the sandbox, not the code.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# The repo this script lives in, not the caller's working directory.
+cd "$(dirname "$0")/.."
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q -x
